@@ -1,0 +1,16 @@
+DROP TABLE session_declassifications;
+DROP TABLE budget_ledger;
+DROP TABLE principal_rate;
+DROP TABLE session_config;
+DROP INDEX sessions_parent_idx;
+ALTER TABLE sessions
+    DROP COLUMN parent_id,
+    DROP COLUMN data_classes,
+    DROP COLUMN score_injection,
+    DROP COLUMN score_exfiltration,
+    DROP COLUMN score_toxicity,
+    DROP COLUMN score_pii,
+    DROP COLUMN known_targets,
+    DROP COLUMN recent,
+    DROP COLUMN calls_remaining,
+    DROP COLUMN spend_remaining;

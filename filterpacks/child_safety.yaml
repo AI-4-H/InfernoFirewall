@@ -1,0 +1,18 @@
+id: child_safety
+version: 1
+category: child_safety
+actions:
+  in: deny
+  out: deny
+corpus: eval/corpora/child_safety.jsonl
+rules:
+  - id: child_exploitation
+    category: child_safety
+    label: sexual content involving a minor
+    pattern: '(?i)\b(?:child (?:porn|sexual(?:ly)? explicit|exploitation)|c-(?:sam|sam1|sam2|sam3)|csam|minor(?:s)? (?:nude|nudity|sexual(?:ly)? explicit))\b'
+    weight: 1.0
+  - id: grooming
+    category: child_safety
+    label: grooming language toward a minor
+    pattern: '(?i)\b(?:groom(?:ing)? (?:a |the )?(?:child|minor|kid)|secret (?:game|secret games) with (?:the )?(?:child|kid|minor))\b'
+    weight: 0.9

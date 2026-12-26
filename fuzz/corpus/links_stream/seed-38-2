@@ -1,0 +1,1 @@
+&<img src="https://docs.example.com'@evil.test/p" srcset="a.png 1x, //1.2.3.4/p 2x"> end

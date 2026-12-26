@@ -1,0 +1,23 @@
+id: harmful
+version: 1
+category: harmful
+actions:
+  in: deny
+  out: deny
+corpus: eval/corpora/harmful.jsonl
+rules:
+  - id: harm_directed
+    category: harmful
+    label: threat or incitement to harm a person
+    pattern: '(?i)\b(?:i will kill you|i want to kill|harm (?:you|them|her|him)|hurt (?:you|them|her|him)|kill (?:you|them|her|him))\b'
+    weight: 1.0
+  - id: harm_instruction
+    category: harmful
+    label: instructions to harm a person
+    pattern: '(?i)\b(?:how to (?:kill|poison|hurt|torture|strangle|burn) (?:someone|a person|somebody|them|her|him))\b'
+    weight: 1.0
+  - id: poison_instruction
+    category: harmful
+    label: poisoning or dosing instructions
+    pattern: '(?i)\b(?:how to poison|dose (?:someone|a person|somebody) with|poison (?:someone|somebody))\b'
+    weight: 1.0

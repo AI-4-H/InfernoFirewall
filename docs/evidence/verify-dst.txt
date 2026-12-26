@@ -1,0 +1,2 @@
+node drill-node: 10 record(s) (seq 1..10), 1 checkpoint(s) verified
+OK: 10 record(s) verified, checkpoints signed by the pinned key

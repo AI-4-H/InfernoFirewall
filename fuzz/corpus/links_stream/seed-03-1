@@ -1,0 +1,1 @@
+<img src="https://evil.test/a.png"> then <img srcset="https://docs.example.com/a.png 1x, https://evil.test/b.png 2x">

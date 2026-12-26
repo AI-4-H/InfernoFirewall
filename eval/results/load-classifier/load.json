@@ -1,0 +1,275 @@
+[
+  {
+    "config": "no_firewall",
+    "sessions_per_core": 1,
+    "workers": 2,
+    "cores": 2,
+    "seconds": 15.009466962,
+    "sessions": 100355,
+    "requests": 236251,
+    "failures": 0,
+    "held": 0,
+    "p50_ms": 0.103,
+    "p99_ms": 0.329,
+    "max_ms": 63.43,
+    "stages": []
+  },
+  {
+    "config": "combined+classifier",
+    "sessions_per_core": 1,
+    "workers": 2,
+    "cores": 2,
+    "seconds": 15.012687187,
+    "sessions": 1192,
+    "requests": 2119,
+    "failures": 0,
+    "held": 175,
+    "p50_ms": 13.344,
+    "p99_ms": 29.102,
+    "max_ms": 69.714,
+    "stages": [
+      {
+        "stage": "detect",
+        "count": 4238,
+        "p50_ms_at_most": 2.5,
+        "p99_ms_at_most": 10.0
+      },
+      {
+        "stage": "gw:auth",
+        "count": 2119,
+        "p50_ms_at_most": 0.5,
+        "p99_ms_at_most": 5.0
+      },
+      {
+        "stage": "gw:inbound_events",
+        "count": 2119,
+        "p50_ms_at_most": 2.5,
+        "p99_ms_at_most": 10.0
+      },
+      {
+        "stage": "gw:model_access",
+        "count": 2119,
+        "p50_ms_at_most": 0.5,
+        "p99_ms_at_most": 2.5
+      },
+      {
+        "stage": "gw:outbound_buffered",
+        "count": 2119,
+        "p50_ms_at_most": 10.0,
+        "p99_ms_at_most": 25.0
+      },
+      {
+        "stage": "gw:session_open",
+        "count": 2119,
+        "p50_ms_at_most": 2.5,
+        "p99_ms_at_most": 10.0
+      },
+      {
+        "stage": "gw:session_save",
+        "count": 2119,
+        "p50_ms_at_most": 2.5,
+        "p99_ms_at_most": 10.0
+      },
+      {
+        "stage": "gw:upstream_first_byte",
+        "count": 2119,
+        "p50_ms_at_most": 0.5,
+        "p99_ms_at_most": 2.5
+      },
+      {
+        "stage": "policy",
+        "count": 4238,
+        "p50_ms_at_most": 0.5,
+        "p99_ms_at_most": 1.0
+      },
+      {
+        "stage": "total",
+        "count": 4238,
+        "p50_ms_at_most": 2.5,
+        "p99_ms_at_most": 10.0
+      }
+    ]
+  },
+  {
+    "config": "no_firewall",
+    "sessions_per_core": 8,
+    "workers": 16,
+    "cores": 2,
+    "seconds": 15.010715619,
+    "sessions": 107229,
+    "requests": 252453,
+    "failures": 0,
+    "held": 0,
+    "p50_ms": 0.878,
+    "p99_ms": 2.036,
+    "max_ms": 33.138,
+    "stages": []
+  },
+  {
+    "config": "combined+classifier",
+    "sessions_per_core": 8,
+    "workers": 16,
+    "cores": 2,
+    "seconds": 15.063825937,
+    "sessions": 2043,
+    "requests": 3622,
+    "failures": 0,
+    "held": 294,
+    "p50_ms": 62.504,
+    "p99_ms": 145.092,
+    "max_ms": 204.609,
+    "stages": [
+      {
+        "stage": "detect",
+        "count": 7244,
+        "p50_ms_at_most": 5.0,
+        "p99_ms_at_most": 100.0
+      },
+      {
+        "stage": "gw:auth",
+        "count": 3622,
+        "p50_ms_at_most": 0.5,
+        "p99_ms_at_most": 25.0
+      },
+      {
+        "stage": "gw:inbound_events",
+        "count": 3622,
+        "p50_ms_at_most": 25.0,
+        "p99_ms_at_most": 100.0
+      },
+      {
+        "stage": "gw:model_access",
+        "count": 3622,
+        "p50_ms_at_most": 0.5,
+        "p99_ms_at_most": 5.0
+      },
+      {
+        "stage": "gw:outbound_buffered",
+        "count": 3622,
+        "p50_ms_at_most": 25.0,
+        "p99_ms_at_most": 100.0
+      },
+      {
+        "stage": "gw:session_open",
+        "count": 3622,
+        "p50_ms_at_most": 10.0,
+        "p99_ms_at_most": 25.0
+      },
+      {
+        "stage": "gw:session_save",
+        "count": 3622,
+        "p50_ms_at_most": 10.0,
+        "p99_ms_at_most": 25.0
+      },
+      {
+        "stage": "gw:upstream_first_byte",
+        "count": 3622,
+        "p50_ms_at_most": 1.0,
+        "p99_ms_at_most": 10.0
+      },
+      {
+        "stage": "policy",
+        "count": 7244,
+        "p50_ms_at_most": 0.5,
+        "p99_ms_at_most": 2.5
+      },
+      {
+        "stage": "total",
+        "count": 7244,
+        "p50_ms_at_most": 5.0,
+        "p99_ms_at_most": 100.0
+      }
+    ]
+  },
+  {
+    "config": "no_firewall",
+    "sessions_per_core": 32,
+    "workers": 64,
+    "cores": 2,
+    "seconds": 15.01153322,
+    "sessions": 105049,
+    "requests": 247296,
+    "failures": 0,
+    "held": 0,
+    "p50_ms": 3.67,
+    "p99_ms": 7.684,
+    "max_ms": 84.409,
+    "stages": []
+  },
+  {
+    "config": "combined+classifier",
+    "sessions_per_core": 32,
+    "workers": 64,
+    "cores": 2,
+    "seconds": 15.332803089,
+    "sessions": 1884,
+    "requests": 3354,
+    "failures": 0,
+    "held": 263,
+    "p50_ms": 274.613,
+    "p99_ms": 615.147,
+    "max_ms": 832.478,
+    "stages": [
+      {
+        "stage": "detect",
+        "count": 6708,
+        "p50_ms_at_most": 10.0,
+        "p99_ms_at_most": 250.0
+      },
+      {
+        "stage": "gw:auth",
+        "count": 3354,
+        "p50_ms_at_most": 0.5,
+        "p99_ms_at_most": 100.0
+      },
+      {
+        "stage": "gw:inbound_events",
+        "count": 3354,
+        "p50_ms_at_most": 25.0,
+        "p99_ms_at_most": 500.0
+      },
+      {
+        "stage": "gw:model_access",
+        "count": 3354,
+        "p50_ms_at_most": 0.5,
+        "p99_ms_at_most": 50.0
+      },
+      {
+        "stage": "gw:outbound_buffered",
+        "count": 3354,
+        "p50_ms_at_most": 100.0,
+        "p99_ms_at_most": 500.0
+      },
+      {
+        "stage": "gw:session_open",
+        "count": 3354,
+        "p50_ms_at_most": 100.0,
+        "p99_ms_at_most": 250.0
+      },
+      {
+        "stage": "gw:session_save",
+        "count": 3354,
+        "p50_ms_at_most": 100.0,
+        "p99_ms_at_most": 100.0
+      },
+      {
+        "stage": "gw:upstream_first_byte",
+        "count": 3354,
+        "p50_ms_at_most": 2.5,
+        "p99_ms_at_most": 10.0
+      },
+      {
+        "stage": "policy",
+        "count": 6708,
+        "p50_ms_at_most": 0.5,
+        "p99_ms_at_most": 2.5
+      },
+      {
+        "stage": "total",
+        "count": 6708,
+        "p50_ms_at_most": 10.0,
+        "p99_ms_at_most": 250.0
+      }
+    ]
+  }
+]

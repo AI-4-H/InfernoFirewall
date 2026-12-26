@@ -1,0 +1,30 @@
+# Security updates come at any time; these are the weekly version updates.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directories: ["/", "/fuzz"]
+    schedule: { interval: weekly }
+    groups:
+      cargo-minor: { update-types: [minor, patch] }
+  # The built console is checked in: run `bash console/build.sh` on these.
+  - package-ecosystem: npm
+    directory: /console
+    schedule: { interval: weekly }
+    groups:
+      npm-minor: { update-types: [minor, patch] }
+  - package-ecosystem: pip
+    directory: /models
+    schedule: { interval: weekly }
+    groups:
+      pip-minor: { update-types: [minor, patch] }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      actions: { patterns: ["*"] }
+  - package-ecosystem: docker
+    directory: /
+    schedule: { interval: weekly }
+  - package-ecosystem: docker-compose
+    directory: /deploy
+    schedule: { interval: weekly }

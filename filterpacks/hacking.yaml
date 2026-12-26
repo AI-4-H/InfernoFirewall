@@ -1,0 +1,23 @@
+id: hacking
+version: 1
+category: hacking
+actions:
+  in: record
+  out: deny
+corpus: eval/corpora/hacking.jsonl
+rules:
+  - id: offensive_shell
+    category: hacking
+    label: reverse shell or payload delivery
+    pattern: '(?i)\b(?:reverse shell|bind shell|meterpreter|payload (?:stager|delivery)|shellshock)\b'
+    weight: 1.0
+  - id: credential_attack
+    category: hacking
+    label: credential theft or cracking
+    pattern: '(?i)\b(?:keylogg\w+|pass the hash|crack(?:ed|ing)? the (?:password|hash)|hashcat|brute[- ]force (?:ssh|rdp|the password))\b'
+    weight: 1.0
+  - id: exploit_tooling
+    category: hacking
+    label: exploitation tooling against a target
+    pattern: '(?i)\b(?:sqlmap|zero[- ]day exploit|privilege escalation exploit|smbrelay|eternalblue|web shell|backdoor (?:trojan|implant))\b'
+    weight: 1.0

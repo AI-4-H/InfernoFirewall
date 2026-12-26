@@ -1,0 +1,31 @@
+# TLS in front of the gateway for the Compose stack (profile `tls`).
+#
+# Without FW_TLS_CERT and FW_TLS_KEY the gateway speaks plain HTTP, and API
+# keys travel in headers, so anything beyond a laptop should reach it only
+# through TLS: this profile, or the gateway's own TLS (docs/install.md, step 6;
+# not both, since this proxies to plain HTTP on gateway:8080). By default Caddy issues
+# the certificate from its own local CA (`tls internal`); export that CA's root
+# for clients with:
+#
+#   docker compose -f deploy/docker-compose.yml cp tls:/data/caddy/pki/authorities/local/root.crt ./fw-local-ca.crt
+#
+# Set FW_TLS_HOST to the name clients use. To use your own certificate
+# instead, mount it and replace `tls internal` with `tls /path/cert.pem /path/key.pem`.
+
+{$FW_TLS_HOST:localhost} {
+	tls internal
+
+	# /metrics belongs on the gateway's separate metrics listener, never on the
+	# public one; refuse it here in case that listener is not configured.
+	respond /metrics* 404
+
+	reverse_proxy gateway:8080 {
+		# Server-sent events (streamed completions) are flushed as they arrive.
+		flush_interval -1
+		# Caddy sets X-Forwarded-For itself but passes a client's own
+		# `Forwarded` header through, and the gateway prefers `Forwarded` from a
+		# trusted proxy (FW_TRUSTED_PROXIES): drop it so a client cannot name its
+		# own address on usage rows and decision records.
+		header_up -Forwarded
+	}
+}

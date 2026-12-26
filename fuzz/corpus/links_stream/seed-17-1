@@ -1,0 +1,2 @@
+<style>body{background:url(https://evil.test/b.png)}
+@import "https://evil.test/x.css";</style> https://evil.test/after

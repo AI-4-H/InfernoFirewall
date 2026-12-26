@@ -1,0 +1,6 @@
+# Everything except training: dataset building, teacher labelling, the HTTP
+# reference server, the benchmark orchestrator. (Standard library for the rest.)
+numpy
+onnxruntime        # onnxruntime-gpu on the GPU boxes (see README)
+tokenizers
+onnx               # only for make_test_fixture.py

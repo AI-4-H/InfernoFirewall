@@ -1,0 +1,11 @@
+DROP INDEX decisions_tenant_time_idx;
+DROP TRIGGER enforcement_mode_history ON enforcement_mode;
+DROP FUNCTION fw_record_mode();
+DROP TABLE enforcement_history;
+DROP TABLE enforcement_mode;
+DROP TRIGGER tools_history ON tools;
+DROP FUNCTION fw_record_tool_change();
+DROP TABLE tool_history;
+DROP TRIGGER policy_active_history ON policy_active;
+DROP FUNCTION fw_record_activation();
+DROP TABLE policy_activations;

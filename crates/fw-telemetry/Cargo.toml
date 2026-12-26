@@ -1,0 +1,30 @@
+[package]
+name = "fw-telemetry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+fw-audit = { version = "0.1.0", path = "../fw-audit" }
+http = "1.5.0"
+opentelemetry = { version = "0.33.0", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace", "rt-tokio", "experimental_trace_batch_span_processor_with_async_runtime"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "trace", "reqwest-client", "reqwest-rustls"] }
+serde_json = "1.0.154"
+tracing = "0.1.44"
+tracing-opentelemetry = { version = "0.34.0", default-features = false }
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json", "registry"] }
+
+[dev-dependencies]
+axum = "0.8.9"
+tracing-subscriber = { version = "0.3.23", features = ["registry"] }
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace", "testing"] }
+opentelemetry-proto = { version = "0.33.0", default-features = false, features = ["gen-tonic-messages", "trace"] }
+prost = "0.14"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time"] }
+uuid = "1.26.1"
+
+[lints]
+workspace = true

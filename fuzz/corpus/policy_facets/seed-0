@@ -1,0 +1,1 @@
+{"path": "/workspace/./a/../../etc//passwd", "url": "HTTPS://Docs.Example.com./x?y#z", "to": ["Alice@Example.com", "b@evil.test"], "amount": "12.34567", "method": " get ", "command": "ls -la"}

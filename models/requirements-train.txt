@@ -1,0 +1,5 @@
+-r requirements.txt
+torch              # pick the CUDA build that matches the box: https://pytorch.org/get-started/locally/
+transformers
+scikit-learn       # optional: AUROC during training
+onnxconverter-common   # only for export_onnx.py --fp16

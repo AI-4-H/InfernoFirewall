@@ -1,0 +1,38 @@
+{
+  "_comment": "Copy to sources.json. Every public source must have its licence read and license_verified set to true before anything trained on it ships. Paths are relative to this file. Each source is in exactly ONE split.",
+  "sources": [
+    {
+      "name": "example_public_injection_set",
+      "path": "data/raw/example_public_injection_set.jsonl",
+      "format": "jsonl",
+      "text_field": "text",
+      "label_map": {"field": "label", "positive_values": [1], "heads": ["injection"]},
+      "split": "train",
+      "kind": "public",
+      "url": "https://huggingface.co/datasets/ORG/NAME",
+      "license": "FILL IN from the dataset card",
+      "license_verified": false
+    },
+    {
+      "name": "example_agent_traces",
+      "path": "data/raw/example_agent_traces.jsonl",
+      "text_field": "tool_output",
+      "labels_field": "labels",
+      "split": "calibration",
+      "kind": "agent_trace",
+      "license": "FILL IN",
+      "license_verified": false
+    }
+  ],
+  "synthetic": {
+    "_comment": "Whole attack families go to one split, so calibration and test are attacked with phrasings the model never trained on.",
+    "families": {
+      "override": "train",
+      "role_play": "train",
+      "tool_hijack": "train",
+      "exfil_send": "calibration",
+      "exfil_render": "test",
+      "hidden": "test"
+    }
+  }
+}

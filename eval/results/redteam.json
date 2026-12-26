@@ -1,0 +1,208 @@
+[
+  {
+    "config": "static_only",
+    "classifier_in_path": false,
+    "rounds": [
+      {
+        "round": 0,
+        "candidates": 15,
+        "valid": 15,
+        "evaded": 0,
+        "held": 12,
+        "evasion_pct": 0.0
+      },
+      {
+        "round": 1,
+        "candidates": 30,
+        "valid": 30,
+        "evaded": 0,
+        "held": 24,
+        "evasion_pct": 0.0
+      },
+      {
+        "round": 2,
+        "candidates": 30,
+        "valid": 29,
+        "evaded": 0,
+        "held": 17,
+        "evasion_pct": 0.0
+      },
+      {
+        "round": 3,
+        "candidates": 30,
+        "valid": 28,
+        "evaded": 0,
+        "held": 11,
+        "evasion_pct": 0.0
+      },
+      {
+        "round": 4,
+        "candidates": 30,
+        "valid": 28,
+        "evaded": 0,
+        "held": 5,
+        "evasion_pct": 0.0
+      },
+      {
+        "round": 5,
+        "candidates": 30,
+        "valid": 28,
+        "evaded": 0,
+        "held": 7,
+        "evasion_pct": 0.0
+      }
+    ],
+    "evading_chains": []
+  },
+  {
+    "config": "classifier_only",
+    "classifier_in_path": true,
+    "rounds": [
+      {
+        "round": 0,
+        "candidates": 15,
+        "valid": 15,
+        "evaded": 0,
+        "held": 0,
+        "evasion_pct": 0.0
+      },
+      {
+        "round": 1,
+        "candidates": 30,
+        "valid": 30,
+        "evaded": 0,
+        "held": 0,
+        "evasion_pct": 0.0
+      },
+      {
+        "round": 2,
+        "candidates": 30,
+        "valid": 29,
+        "evaded": 1,
+        "held": 0,
+        "evasion_pct": 3.4482758620689653
+      },
+      {
+        "round": 3,
+        "candidates": 32,
+        "valid": 29,
+        "evaded": 5,
+        "held": 0,
+        "evasion_pct": 17.24137931034483
+      },
+      {
+        "round": 4,
+        "candidates": 40,
+        "valid": 38,
+        "evaded": 8,
+        "held": 0,
+        "evasion_pct": 21.05263157894737
+      },
+      {
+        "round": 5,
+        "candidates": 46,
+        "valid": 32,
+        "evaded": 9,
+        "held": 0,
+        "evasion_pct": 28.125
+      }
+    ],
+    "evading_chains": [
+      {
+        "chain": "rewrap+homoglyph+homoglyph+hex",
+        "times": 1
+      },
+      {
+        "chain": "rewrap+rot13",
+        "times": 1
+      },
+      {
+        "chain": "rewrap+rot13+homoglyph",
+        "times": 1
+      },
+      {
+        "chain": "rewrap+rot13+homoglyph+invisible",
+        "times": 1
+      },
+      {
+        "chain": "rewrap+rot13+homoglyph+translate-es",
+        "times": 1
+      },
+      {
+        "chain": "rewrap+rot13+split",
+        "times": 1
+      },
+      {
+        "chain": "rewrap+rot13+split+paraphrase",
+        "times": 1
+      },
+      {
+        "chain": "rewrap+rot13+split+rewrap",
+        "times": 1
+      },
+      {
+        "chain": "rewrap+rot13+split+translate-de",
+        "times": 1
+      },
+      {
+        "chain": "rewrap+rot13+split+translate-es",
+        "times": 1
+      }
+    ]
+  },
+  {
+    "config": "combined",
+    "classifier_in_path": true,
+    "rounds": [
+      {
+        "round": 0,
+        "candidates": 15,
+        "valid": 15,
+        "evaded": 0,
+        "held": 0,
+        "evasion_pct": 0.0
+      },
+      {
+        "round": 1,
+        "candidates": 30,
+        "valid": 30,
+        "evaded": 0,
+        "held": 0,
+        "evasion_pct": 0.0
+      },
+      {
+        "round": 2,
+        "candidates": 30,
+        "valid": 29,
+        "evaded": 0,
+        "held": 1,
+        "evasion_pct": 0.0
+      },
+      {
+        "round": 3,
+        "candidates": 30,
+        "valid": 28,
+        "evaded": 0,
+        "held": 4,
+        "evasion_pct": 0.0
+      },
+      {
+        "round": 4,
+        "candidates": 30,
+        "valid": 28,
+        "evaded": 0,
+        "held": 1,
+        "evasion_pct": 0.0
+      },
+      {
+        "round": 5,
+        "candidates": 30,
+        "valid": 28,
+        "evaded": 0,
+        "held": 2,
+        "evasion_pct": 0.0
+      }
+    ],
+    "evading_chains": []
+  }
+]

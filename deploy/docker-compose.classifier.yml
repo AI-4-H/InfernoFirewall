@@ -1,0 +1,29 @@
+# The stack with a prompt-injection model inside the gateway (x86-64, no GPU).
+# Use it on top of the main file; see docs/cpu-classifier.md.
+#
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.classifier.yml \
+#     --env-file .env up --build -d
+#
+# The image carries the model, ONNX Runtime and the settings that go with them.
+
+services:
+  gateway:
+    image: ai-firewall-gateway-classifier:dev
+    platform: linux/amd64
+    build: { context: .., target: gateway-classifier }
+    environment:
+      # Said here too, so that a FW_CLASSIFIER in .env cannot turn it off.
+      FW_CLASSIFIER: onnx
+      # Threads per inference. Unset: as many as the machine has, up to 4. Set
+      # it lower to leave room for other work on the same machine.
+      FW_CLASSIFIER_THREADS:
+      # A 24 KB tool result takes seconds on a small CPU. The decision deadline
+      # must stay longer than the classifier's own limit; this replaces the
+      # value from .env.
+      FW_CLASSIFIER_TIMEOUT_MS: "20000"
+      FW_DECISION_DEADLINE_MS: "22000"
+      # What happens to text that could not be scored in time. closed: a
+      # request that offers tools is refused and can be sent again; open: the
+      # built-in patterns alone decide.
+      FW_CLASSIFIER_FAIL: ${FW_CLASSIFIER_FAIL:-closed}
+    mem_limit: ${FW_GATEWAY_MEM_LIMIT:-2g}

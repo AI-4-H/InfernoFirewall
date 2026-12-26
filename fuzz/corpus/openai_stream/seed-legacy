@@ -1,0 +1,4 @@
+data: {"choices": [{"index": 0, "delta": {"function_call": {"name": "f", "arguments": "{}"}}}]}
+
+data: {"choices": [{"index": 0, "delta": {}, "finish_reason": "function_call"}]}
+

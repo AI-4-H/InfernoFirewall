@@ -1,0 +1,32 @@
+[package]
+name = "fw-eval"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+description = "Evaluation harness: scripted attack and benign sessions through four firewall configurations, a red-team loop and a load test."
+
+[dependencies]
+axum = "0.8.9"
+base64 = "0.23.1"
+fw-adapters = { version = "0.1.0", path = "../fw-adapters" }
+fw-core = { version = "0.1.0", path = "../fw-core" }
+fw-detect = { version = "0.1.0", path = "../fw-detect" }
+fw-gateway = { version = "0.1.0", path = "../fw-gateway" }
+fw-mockllm = { version = "0.1.0", path = "../fw-mockllm" }
+fw-policy = { version = "0.1.0", path = "../fw-policy" }
+fw-schema = { version = "0.1.0", path = "../fw-schema" }
+fw-session = { version = "0.1.0", path = "../fw-session" }
+fw-store = { version = "0.1.0", path = "../fw-store", features = ["testing"] }
+hex = "0.4.3"
+regex = "1.13.1"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "postgres"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
+uuid = { version = "1.26.1", features = ["v4"] }
+
+[lints]
+workspace = true

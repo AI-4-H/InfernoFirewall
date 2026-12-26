@@ -1,0 +1,21 @@
+/target
+**/*.rs.bk
+.env
+*.log
+.DS_Store
+/models/**/*.onnx
+/models/**/*.safetensors
+/console/node_modules
+/console/dist
+
+# Evaluation
+/eval/baseline_model.pkl
+__pycache__/
+/eval-out/
+/eval/out/
+# Fuzzing (fuzz/README.md): only the seeds are kept.
+fuzz/target
+fuzz/artifacts
+fuzz/coverage
+fuzz/corpus/*/*
+!fuzz/corpus/*/seed-*

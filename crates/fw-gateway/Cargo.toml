@@ -1,0 +1,63 @@
+[package]
+name = "fw-gateway"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-stream = "0.3.6"
+async-trait = "0.1.92"
+axum = "0.8.9"
+bytes = "1.12.1"
+futures-util = "0.3.34"
+fw-audit = { version = "0.1.0", path = "../fw-audit" }
+fw-metrics = { version = "0.1.0", path = "../fw-metrics" }
+fw-adapters = { version = "0.1.0", path = "../fw-adapters" }
+fw-console = { version = "0.1.0", path = "../fw-console" }
+fw-control = { version = "0.1.0", path = "../fw-control" }
+fw-core = { version = "0.1.0", path = "../fw-core" }
+fw-mcp = { version = "0.1.0", path = "../fw-mcp" }
+fw-detect = { version = "0.1.0", path = "../fw-detect" }
+fw-policy = { version = "0.1.0", path = "../fw-policy" }
+fw-schema = { version = "0.1.0", path = "../fw-schema" }
+fw-session = { version = "0.1.0", path = "../fw-session" }
+fw-store = { version = "0.1.0", path = "../fw-store" }
+fw-telemetry = { version = "0.1.0", path = "../fw-telemetry" }
+fw-tls = { version = "0.1.0", path = "../fw-tls" }
+http = "1.5.0"
+http-body = "1.1.0"
+fw-notify = { version = "0.1.0", path = "../fw-notify" }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream", "json"] }
+sha2 = "0.11.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["raw_value"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync"] }
+tracing = "0.1.44"
+uuid = { version = "1.26.1", features = ["v4"] }
+url = "2.5.8"
+
+[lints]
+workspace = true
+
+[features]
+# In-process ONNX classifier (needs libonnxruntime at run time; see fw-detect).
+onnx = ["fw-detect/onnx"]
+
+[dev-dependencies]
+fw-tls = { path = "../fw-tls", features = ["testing"] }
+fw-mockmcp = { path = "../fw-mockmcp" }
+fw-mockllm = { path = "../fw-mockllm" }
+http-body-util = "0.1.5"
+opentelemetry = { version = "0.33.0", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace", "testing"] }
+tracing-subscriber = { version = "0.3.23", features = ["registry"] }
+tokio-tungstenite = "0.29.0"
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "json"] }
+tower = { version = "0.5.3", features = ["util"] }
+
+[dev-dependencies.fw-store]
+path = "../fw-store"
+features = ["testing"]

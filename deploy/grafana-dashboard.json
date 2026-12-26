@@ -1,0 +1,90 @@
+{
+  "title": "InfernoFirewall",
+  "schemaVersion": 39,
+  "version": 1,
+  "time": { "from": "now-6h", "to": "now" },
+  "panels": [
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Decisions by verdict (per second)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (verdict) (rate(fw_decisions_total[1m]))", "legendFormat": "{{verdict}}" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "End-to-end latency p50 / p99 (objective 3 ms / 10 ms)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.50, sum by (le) (rate(fw_lat_seconds_bucket[1m])))", "legendFormat": "p50" },
+        { "refId": "B", "expr": "histogram_quantile(0.99, sum by (le) (rate(fw_lat_seconds_bucket[1m])))", "legendFormat": "p99" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Fail-closed events (goal: never)",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "targets": [
+        { "refId": "A", "expr": "increase(fw_fail_closed_total[1h])" }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Oldest waiting approval (seconds)",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "targets": [
+        { "refId": "A", "expr": "max(fw_approval_queue_oldest_seconds)" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Mean classifier score (10 min)",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(fw_classifier_score_sum[10m])) / sum(rate(fw_classifier_score_count[10m]))" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Export lag (records)",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "targets": [
+        { "refId": "A", "expr": "max by (sink) (fw_export_lag_records)", "legendFormat": "{{sink}}" }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Audit queue depth and write failures",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "targets": [
+        { "refId": "A", "expr": "fw_audit_queue_depth", "legendFormat": "queue depth" },
+        { "refId": "B", "expr": "increase(fw_audit_records_failed_total[10m])", "legendFormat": "failed writes" }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Session-state errors",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (type) (rate(fw_session_state_errors_total[5m]))", "legendFormat": "{{type}}" }
+      ]
+    }
+  ]
+}

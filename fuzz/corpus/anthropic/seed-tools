@@ -1,0 +1,24 @@
+event: x
+data: {"type": "message_start", "message": {"id": "msg_9", "usage": {"input_tokens": 7}}}
+
+event: x
+data: {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}
+
+event: x
+data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hi "}}
+
+event: x
+data: {"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "t1", "name": "read_file", "input": {}}}
+
+event: x
+data: {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "{\"pa"}}
+
+event: x
+data: {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "th\":\"/a\"}"}}
+
+event: x
+data: {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 12}}
+
+event: x
+data: {"type": "message_stop"}
+

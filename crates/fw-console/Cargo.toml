@@ -1,0 +1,38 @@
+[package]
+name = "fw-console"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait = "0.1.92"
+axum = { version = "0.8.9", features = ["ws"] }
+fw-audit = { version = "0.1.0", path = "../fw-audit" }
+fw-control = { version = "0.1.0", path = "../fw-control" }
+fw-detect = { version = "0.1.0", path = "../fw-detect" }
+fw-metrics = { version = "0.1.0", path = "../fw-metrics" }
+fw-core = { version = "0.1.0", path = "../fw-core" }
+fw-policy = { version = "0.1.0", path = "../fw-policy" }
+fw-schema = { version = "0.1.0", path = "../fw-schema" }
+fw-session = { version = "0.1.0", path = "../fw-session" }
+fw-store = { version = "0.1.0", path = "../fw-store" }
+jsonschema = { version = "0.60.2", default-features = false }
+futures-util = "0.3.34"
+jsonwebtoken = { version = "10.3.0", features = ["aws_lc_rs"] }
+base64 = "0.23.1"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.0"
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = "0.1.44"
+uuid = { version = "1.26.1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+fw-store = { version = "0.1.0", path = "../fw-store", features = ["testing"] }
+
+[lints]
+workspace = true

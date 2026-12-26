@@ -1,0 +1,103 @@
+# libFuzzer targets for the firewall's parsers. A Cargo workspace of its own,
+# so the main workspace (stable toolchain) never builds it. Run with nightly:
+#
+#   cargo +nightly fuzz run links_stream
+#
+# See fuzz/README.md for what each target checks.
+[package]
+name = "fw-fuzz"
+version = "0.0.0"
+edition = "2021"
+license-file = "../LICENSE"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+arbitrary = { version = "1.4", features = ["derive"] }
+libfuzzer-sys = "0.4"
+jsonschema = { version = "0.60.2", default-features = false }
+serde_json = "1.0.154"
+fw-adapters = { path = "../crates/fw-adapters" }
+fw-detect = { path = "../crates/fw-detect" }
+fw-policy = { path = "../crates/fw-policy" }
+fw-schema = { path = "../crates/fw-schema" }
+fw-session = { path = "../crates/fw-session" }
+url = "2.5.8"
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "links_stream"
+path = "fuzz_targets/links_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sse_decoder"
+path = "fuzz_targets/sse_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "openai_stream"
+path = "fuzz_targets/openai_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "openai_tool_calls"
+path = "fuzz_targets/openai_tool_calls.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "openai_json"
+path = "fuzz_targets/openai_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "anthropic"
+path = "fuzz_targets/anthropic.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "canonical_args"
+path = "fuzz_targets/canonical_args.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "policy_facets"
+path = "fuzz_targets/policy_facets.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "detect_scan"
+path = "fuzz_targets/detect_scan.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp_tools_list"
+path = "fuzz_targets/mcp_tools_list.rs"
+test = false
+doc = false
+bench = false

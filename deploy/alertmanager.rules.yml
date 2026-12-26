@@ -1,0 +1,83 @@
+# M7 Alertmanager rules over the gateway's /metrics (fw-metrics). Only the
+# names fw-metrics actually exports. These are service-wide ops thresholds;
+# the per-tenant, decision-level alerts are the alert rules (`fw alert`),
+# which post to a configured notifier within a minute.
+groups:
+  - name: aifirewall
+    rules:
+      - alert: FailClosed
+        expr: increase(fw_fail_closed_total[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "fail-closed: the service refused to decide"
+          description: "{{ $labels.instance }}: {{ value }} fail-closed events in the last 5 minutes. The goal is never."
+
+      - alert: DenySpike
+        expr: sum by (code) (rate(fw_decisions_total{verdict="deny"}[10m])) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "deny rate spike by reason code"
+          description: "More than 0.5 denies per second for reason code {{ $labels.code }} over 10 minutes."
+
+      - alert: ApprovalsWaitingTooLong
+        expr: fw_approval_queue_oldest_seconds > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "an approval has been waiting past the threshold"
+          description: "The oldest waiting approval is {{ value }} seconds old (threshold 900, tenancy default 3600)."
+
+      - alert: LatencyObjectiveBreach
+        expr: histogram_quantile(0.99, sum by (le, instance) (rate(fw_lat_seconds_bucket[1m]))) > 0.010
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p99 end-to-end latency above the 10 ms objective"
+          description: "{{ $labels.instance }} p99 is {{ value }} s, sustained 10 minutes (objective p50 < 3 ms, p99 < 10 ms)."
+
+      - alert: ClassifierScoreDrift
+        expr: sum(rate(fw_classifier_score_sum[10m])) / sum(rate(fw_classifier_score_count[10m])) > 0.5
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "mean classifier score above 0.5 for 30 minutes"
+          description: "Calibration or traffic has drifted; review the calibration report before changing thresholds."
+
+      - alert: ModelBehaviourDrift
+        expr: sum by (kind) (increase(fw_model_drift_total[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "a model proposed a {{ $labels.kind }} it never proposed before"
+          description: "Its habits were known, so something changed: the model behind the name, its prompt, or what it reads. Look for `model_drift` records; `fw model habits` shows the profile."
+
+      - alert: SessionQuarantined
+        expr: increase(fw_defiance_total{step="quarantine"}[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "a session lost its tools for going against its instructions"
+          description: "Look at the session in the console; `fw session release` gives the tools back. If an attacker is behind it, use the kill switch (docs/kill-switch.md)."
+
+      - alert: ExportLag
+        expr: fw_export_lag_records > 100
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "event export lag above 100 records"
+          description: "Sink {{ $labels.sink }} is {{ value }} records behind (15-minute threshold)."
+
+      - alert: AuditStalling
+        expr: fw_audit_queue_depth > 500 or increase(fw_audit_records_failed_total[10m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "audit writer stalled or records failing"
+          description: "Consequential calls are being refused (audit_unavailable) while the writer is behind."

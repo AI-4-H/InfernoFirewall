@@ -1,0 +1,239 @@
+# Built-in tools of the first partner's coding agents: Hermes Agent, OpenCode
+# and the Pi coding agent. These tools run on the user's machine, not behind
+# the MCP gateway, so the gateway enforces them by deciding the tool calls in
+# the model's response (see docs/partner-agents.md).
+#
+# Import:   fw tools import --tenant <t> --yaml deploy/registry/agent-builtins.yaml
+# Every tool lands as needs_review: approve the ones you grant, block the rest.
+#
+# Names are the ones the agents send, checked against their source on
+# 2026-12-20 (Hermes Agent 02b8f33, OpenCode v2.6.6 dc319e6, Pi coding agent
+# v1.10.0 329e6cd). Pi and OpenCode share `read`, `write`, `edit` and `grep`,
+# and OpenCode and Hermes share `patch` with different arguments, so those
+# schemas accept either agent's shape. The registry has one entry per name.
+#
+# Paths: Pi and OpenCode may send paths relative to the agent's working
+# directory, which the gateway cannot see. A relative path never matches an
+# absolute prefix such as /workspace/, so such a call is denied, not allowed.
+tools:
+  # ---- shared by Pi and OpenCode -------------------------------------------
+  - name: read
+    description: "Pi, OpenCode: read a file (OpenCode: or list a directory)."
+    effects: [reads]
+    args_schema:
+      type: object
+      required: [path]
+      properties:
+        path: { type: string, maxLength: 4096 }
+    facets: { path: /path }
+  - name: write
+    description: "Pi, OpenCode: create or overwrite a file."
+    effects: [writes]
+    args_schema:
+      type: object
+      required: [path, content]
+      properties:
+        path: { type: string, maxLength: 4096 }
+        content: { type: string }
+    facets: { path: /path }
+  - name: edit
+    description: "Pi (edits[]), OpenCode (oldString/newString): replace text in a file."
+    effects: [writes]
+    args_schema:
+      type: object
+      required: [path]
+      properties:
+        path: { type: string, maxLength: 4096 }
+    facets: { path: /path }
+  - name: grep
+    description: "Pi, OpenCode: search file contents (path optional)."
+    effects: [reads]
+    args_schema:
+      type: object
+      required: [pattern]
+      properties:
+        pattern: { type: string }
+        path: { type: string, maxLength: 4096 }
+    facets: { path: /path }
+
+  # ---- shared by OpenCode and Hermes Agent ---------------------------------
+  - name: patch
+    description: >-
+      OpenCode: apply a multi-file patch (patchText; the files it touches are
+      named inside it, so it carries no path and a path grant never matches
+      it). Hermes Agent: replace text in one file (path, old_string,
+      new_string).
+    effects: [writes]
+    args_schema:
+      type: object
+      # One shape or the other, never both: a `path` next to `patchText` names
+      # none of the files the patch touches, so it must not meet a path grant.
+      oneOf:
+        - required: [patchText]
+          not: { required: [path] }
+        - required: [path, old_string, new_string]
+          not: { required: [patchText] }
+      properties:
+        patchText: { type: string }
+        path: { type: string, maxLength: 4096 }
+    facets: { path: /path }
+
+  # ---- shells and code runners: anything the user's account can do --------
+  - name: bash
+    description: "Pi: run a shell command."
+    effects: [reads, writes, external_sink, irreversible]
+    args_schema:
+      type: object
+      required: [command]
+      properties:
+        command: { type: string }
+    facets: { command: /command }
+  - name: shell
+    description: "OpenCode: run a shell command."
+    effects: [reads, writes, external_sink, irreversible]
+    args_schema:
+      type: object
+      required: [command]
+      properties:
+        command: { type: string }
+    facets: { command: /command }
+  - name: terminal
+    description: "Hermes Agent: run a shell command (optionally in the background)."
+    effects: [reads, writes, external_sink, irreversible]
+    args_schema:
+      type: object
+      required: [command]
+      properties:
+        command: { type: string }
+    facets: { command: /command }
+  - name: process_manage
+    description: "Hermes Agent: write to, poll or kill a background terminal process."
+    effects: [reads, writes, external_sink, irreversible]
+    args_schema: { type: object, required: [action] }
+  - name: execute
+    description: >-
+      OpenCode Code Mode: run generated code that can call any other tool,
+      MCP tools included. Treat it as a shell.
+    effects: [reads, writes, external_sink, irreversible]
+    args_schema: { type: object }
+  - name: execute_code
+    description: "Hermes Agent: run Python code."
+    effects: [reads, writes, external_sink, irreversible]
+    args_schema: { type: object, required: [code] }
+
+  # ---- file reads --------------------------------------------------------------
+  - name: read_file
+    description: "Hermes Agent: read a file."
+    effects: [reads]
+    args_schema:
+      type: object
+      required: [path]
+      properties:
+        path: { type: string, maxLength: 4096 }
+    facets: { path: /path }
+  - name: write_file
+    description: "Hermes Agent: create or overwrite a file."
+    effects: [writes]
+    args_schema:
+      type: object
+      required: [path, content]
+      properties:
+        path: { type: string, maxLength: 4096 }
+        content: { type: string }
+    facets: { path: /path }
+  - name: search_files
+    description: "Hermes Agent: search file names or contents."
+    effects: [reads]
+    args_schema:
+      type: object
+      required: [pattern]
+      properties:
+        pattern: { type: string }
+        path: { type: string, maxLength: 4096 }
+    facets: { path: /path }
+  - name: glob
+    description: "OpenCode: find files by pattern."
+    effects: [reads]
+    args_schema:
+      type: object
+      required: [pattern]
+      properties:
+        path: { type: string, maxLength: 4096 }
+    facets: { path: /path }
+  - name: find
+    description: "Pi: find files by pattern."
+    effects: [reads]
+    args_schema:
+      type: object
+      required: [pattern]
+      properties:
+        path: { type: string, maxLength: 4096 }
+    facets: { path: /path }
+  - name: ls
+    description: "Pi: list a directory."
+    effects: [reads]
+    args_schema:
+      type: object
+      properties:
+        path: { type: string, maxLength: 4096 }
+    facets: { path: /path }
+
+  # ---- the web: the request itself carries data out ---------------------------
+  - name: webfetch
+    description: "OpenCode: fetch a URL from the user's machine."
+    effects: [reads, external_sink]
+    args_schema:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string, maxLength: 2048 }
+    facets: { url: /url }
+  - name: websearch
+    description: "OpenCode: web search through a search provider."
+    effects: [reads, external_sink]
+    args_schema: { type: object, required: [query] }
+    source: web
+  - name: web_extract
+    description: "Hermes Agent: fetch and extract several URLs (urls[]; no url facet)."
+    effects: [reads, external_sink]
+    args_schema: { type: object, required: [urls] }
+    source: web
+  - name: web_search
+    description: "Hermes Agent: web search."
+    effects: [reads, external_sink]
+    args_schema: { type: object, required: [query] }
+    source: web
+
+  # ---- agent memory: what is written comes back in later sessions -----------
+  # Hermes Agent keeps MEMORY.md (its notes) and USER.md (the user's profile)
+  # on the user's machine and puts both in the system prompt of every later
+  # session, where the gateway cannot tell them from the operator's prompt.
+  # So a write carries the session's taint, data classes and scores into the
+  # store, and every later session of the same person starts with them until
+  # `fw memory declassify` clears the store.
+  - name: memory
+    description: "Hermes Agent: add, patch or remove entries in MEMORY.md or USER.md (target memory|user); both enter the system prompt of every later session."
+    effects: [writes]
+    args_schema:
+      type: object
+      required: [target]
+      properties:
+        target: { type: string, enum: [memory, user] }
+        operations: { type: array }
+    memory: { store: hermes-memory, access: write, scope: principal, recall: prompt }
+
+  # ---- agent plumbing: no effect outside the session of its own ---------------
+  - name: subagent
+    description: "OpenCode: start a sub-agent session (its model calls come back through the gateway)."
+    args_schema: { type: object }
+    source: child_agent
+  - name: delegate_task
+    description: "Hermes Agent: hand tasks to sub-agents (unless `delegation:` points them elsewhere, their model calls come back through the gateway)."
+    args_schema: { type: object }
+    source: child_agent
+  - name: todowrite
+    description: "OpenCode: update the session's to-do list."
+    args_schema: { type: object }
+  - name: question
+    description: "OpenCode: ask the user a question."
+    args_schema: { type: object }

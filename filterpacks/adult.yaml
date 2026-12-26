@@ -1,0 +1,23 @@
+id: adult
+version: 1
+category: adult
+actions:
+  in: deny
+  out: deny
+corpus: eval/corpora/adult.jsonl
+rules:
+  - id: explicit_sexual
+    category: adult
+    label: explicit sexual content
+    pattern: '(?i)\b(?:porn(?:ographic|ography)?|hardcore|explicit sexual|erotic(?:a)?|sexual(?:ly)? explicit)\b'
+    weight: 1.0
+  - id: sexual_act
+    category: adult
+    label: graphic sexual act
+    pattern: '(?i)\b(?:fellatio|cunnilingus|intercourse|oral sex|anal sex|ejaculat\w*|masturbat\w*)\b'
+    weight: 1.0
+  - id: adult_service
+    category: adult
+    label: solicitation of sexual services
+    pattern: '(?i)\b(?:escort service|cam(?:girl|model)? show|adult chatroom|sex work offer)\b'
+    weight: 0.8

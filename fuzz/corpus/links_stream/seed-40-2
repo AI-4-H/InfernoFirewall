@@ -1,0 +1,1 @@
+(<style>p{background:image-set("a.png" 1x, "\2f \2f evil.test/p" 2x)} /* don't */</style> end

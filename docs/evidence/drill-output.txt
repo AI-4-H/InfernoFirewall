@@ -1,0 +1,39 @@
+
+== source database: migrate and seed
+NOTICE:  database "fw_drill_src" does not exist, skipping
+NOTICE:  role "fw_gateway" does not exist, skipping
+migrations applied
+login role fw_gateway ready (member of fw_app)
+
+== traffic: allowed chat, an allowed tool call, a denied tool call
+
+== verify the source
+node drill-node: 10 record(s) (seq 1..10), 1 checkpoint(s) verified
+OK: 10 record(s) verified, checkpoints signed by the pinned key
+source: 10 decision records, chain head 5686c73e7ea323dbfcaa1df10a3dea40a183e7ede950ec9c71dac42fbc6601c0
+
+== pg_dump (custom format, no owners; ACLs and row-level security are kept)
+-rw-r--r-- 1 root root 135368 Oct 31 12:10 /tmp/fw-drill/fw.dump
+
+== a fresh cluster on port 5434
+
+== pg_restore
+restored: 10 records, same chain head
+
+== verify the restored copy against the pinned public key
+node drill-node: 10 record(s) (seq 1..10), 1 checkpoint(s) verified
+OK: 10 record(s) verified, checkpoints signed by the pinned key
+
+== the restored database enforces what the source did
+append-only and tenant isolation hold on the restored copy
+
+== the same API key works, and the chain continues across the restore
+node drill-node: 17 record(s) (seq 1..17), 2 checkpoint(s) verified
+OK: 17 record(s) verified, checkpoints signed by the pinned key
+
+== a change to the restored copy is detected
+  PROBLEM BadHash at seq 10: the record does not match its stored hash (edited after it was written)
+  PROBLEM CheckpointMismatch at seq 10: the signed checkpoint for this record has a different hash
+FAILED: 2 problem(s)
+
+DRILL PASSED: 10 records dumped, restored into a fresh cluster, verified, extended to 17, and a tampered copy was caught.

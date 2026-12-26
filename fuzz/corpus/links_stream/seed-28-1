@@ -1,0 +1,3 @@
+<le>body{background:url( https://evil.test/b.png)}
+@import "https://evil.test/x.css"; url(
+ 'https://evil.test/y.png') image-set( "https://evil.test/z.png" 1x)

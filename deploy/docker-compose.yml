@@ -1,0 +1,225 @@
+# Development stack: Postgres, migrations, a mock LLM and the gateway.
+#
+#   cp .env.example .env
+#   docker compose -f deploy/docker-compose.yml --env-file .env up --build
+#   docker compose -f deploy/docker-compose.yml --env-file .env --profile seed run --rm seed
+#
+# The seed command prints two API keys (shown once). Then:
+#   curl localhost:8080/v1/chat/completions -H "Authorization: Bearer $FW_DEMO_KEY_ALICE" \
+#     -d '{"model":"demo-fast","messages":[{"role":"user","content":"hello"}]}'
+
+#
+# Services restart by themselves after a crash and, if Docker itself starts
+# with the machine, after a reboot (docs/install.md). `down` or `stop` keeps
+# them stopped.
+
+name: ai-firewall
+
+x-owner-db: &owner-db
+  DATABASE_URL: postgres://fw_owner:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/firewall
+  # One audit chain for every CLI container; without it each `run --rm`
+  # starts a new chain named after the container's random hostname.
+  FW_CLI_NODE_ID: ${FW_CLI_NODE_ID:-cli:compose}
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: fw_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: firewall
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fw_owner -d firewall"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  # Applies migrations and creates the restricted login role the gateway uses.
+  migrate:
+    image: ai-firewall-cli:dev  # one image for migrate, maintenance and seed
+    build: { context: .., target: cli }
+    command: ["migrate"]
+    environment:
+      <<: *owner-db
+      FW_APP_ROLE: fw_gateway
+      FW_APP_PASSWORD: ${FW_APP_PASSWORD:?set FW_APP_PASSWORD in .env}
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+
+  # Creates tomorrow's `decisions` partitions on a loop. After a reboot it can
+  # start before Postgres answers, hence the retry.
+  maintenance:
+    image: ai-firewall-cli:dev  # one image for migrate, maintenance and seed
+    restart: unless-stopped
+    build: { context: .., target: cli }
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["while true; do until fw partitions ensure --days-ahead 2; do sleep 10; done; fw usage rollup; fw usage prune; sleep 21600; done"]
+    environment: *owner-db
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  mock-llm:
+    build: { context: .., target: mockllm }
+    restart: unless-stopped
+    environment:
+      MOCKLLM_LISTEN: 0.0.0.0:9000
+
+  # A mock MCP server (file read, URL fetch, email send) for trying the MCP
+  # gateway; register it with `fw mcp add --url http://mock-mcp:9100/mcp`.
+  mock-mcp:
+    build: { context: .., target: mockmcp }
+    restart: unless-stopped
+    environment:
+      MOCKMCP_LISTEN: 0.0.0.0:9100
+
+  gateway:
+    build: { context: .., target: gateway }
+    restart: unless-stopped
+    environment:
+      # The gateway connects as the restricted role: row-level security applies
+      # and audit tables are append-only for it.
+      DATABASE_URL: postgres://fw_gateway:${FW_APP_PASSWORD}@postgres:5432/firewall
+      FW_LISTEN: 0.0.0.0:8080
+      # The gateway's audit chain name. Without it the chain is named after the
+      # container's hostname, so every recreated container starts a new chain.
+      FW_NODE_ID: ${FW_NODE_ID:-gateway-1}
+      # Ed25519 seed (64 hex characters) that signs audit checkpoints, so
+      # deleting the end of the log is detected. Make one with `fw audit keygen`.
+      FW_AUDIT_SIGNING_KEY: ${FW_AUDIT_SIGNING_KEY:-}
+      FW_DECISION_DEADLINE_MS: ${FW_DECISION_DEADLINE_MS:-3000}
+      FW_FAIL_OPEN_TEXT: ${FW_FAIL_OPEN_TEXT:-false}
+      FW_STEER: ${FW_STEER:-true}
+      # Seals credentials entered in the console (model providers, MCP servers).
+      # Optional; without it the console cannot store provider keys.
+      FW_MASTER_KEY: ${FW_MASTER_KEY:-}
+      # Export sinks (M15): allow plain-http destinations (trusted networks
+      # only), and the directory file sinks may write under (mount a volume
+      # writable by uid 10001 there first).
+      FW_EXPORT_ALLOW_HTTP: ${FW_EXPORT_ALLOW_HTTP:-false}
+      FW_EXPORT_FILE_ROOT: ${FW_EXPORT_FILE_ROOT:-}
+      FW_LOG_FORMAT: ${FW_LOG_FORMAT:-json}
+      RUST_LOG: ${RUST_LOG:-info}
+
+      # The rest reach the gateway when .env sets them, and otherwise keep the
+      # gateway's own defaults (README.md, "Configuration (gateway)").
+      # A setting that is not listed in this block does nothing in .env.
+
+      # Provider credentials. The part after FW_UPSTREAM_KEY_ is yours to
+      # choose: for another provider, add its line here too.
+      FW_UPSTREAM_KEY_OPENAI:
+      FW_UPSTREAM_KEY_ANTHROPIC:
+      # Where the gateway may connect, and who may name the client.
+      FW_UPSTREAM_DENY_PRIVATE:
+      FW_PROBE_DENY_PRIVATE:
+      FW_TRUSTED_PROXIES:
+      FW_MCP_ALLOWED_ORIGINS:
+      # Metrics, on a listener of their own. For a scraper outside this Compose
+      # network, publish the port below as well.
+      FW_METRICS_LISTEN:
+      FW_METRICS_TOKEN:
+      FW_METRICS_ALLOW_OPEN:
+      # Approval emails.
+      FW_SMTP_URL:
+      FW_SMTP_FROM:
+      FW_PUBLIC_URL:
+      FW_NOTIFY_POLL_SECS:
+      FW_NOTIFY_MAX_ATTEMPTS:
+      FW_NOTIFY_TIMEOUT_SECS:
+      FW_APPROVAL_SWEEP_SECS:
+      # Console sign-in through an identity provider.
+      FW_OIDC_ISSUER:
+      FW_OIDC_CLIENT_ID:
+      FW_OIDC_JWKS_URL:
+      # TLS in the gateway itself (instead of the `tls` profile below, which
+      # expects plain HTTP on 8080): set the paths in .env, and mount the files
+      # readable by uid 10001, for example
+      #   volumes: ["/etc/fw/tls:/run/fw-tls:ro"]
+      FW_TLS_CERT:
+      FW_TLS_KEY:
+      FW_TLS_RELOAD_SECS:
+      FW_TLS_HANDSHAKE_TIMEOUT_SECS:
+      FW_TLS_MAX_HANDSHAKES:
+      FW_TLS_MAX_HANDSHAKES_PER_ADDRESS:
+      # A scoring service. (A model inside the gateway needs another image:
+      # docker-compose.classifier.yml.)
+      FW_CLASSIFIER:
+      FW_CLASSIFIER_URL:
+      FW_CLASSIFIER_TIMEOUT_MS:
+      FW_CLASSIFIER_FAIL:
+      # Limits and timeouts.
+      FW_MAX_BODY_BYTES:
+      FW_MAX_RESPONSE_BYTES:
+      FW_SESSION_CARRY_SECS:
+      FW_AUTH_CACHE_TTL_SECS:
+      FW_DB_MAX_CONNECTIONS:
+      FW_UPSTREAM_HEADER_TIMEOUT_SECS:
+      FW_UPSTREAM_IDLE_TIMEOUT_SECS:
+      FW_UPSTREAM_RETRIES:
+      FW_BREAKER_FAILURES:
+      FW_BREAKER_OPEN_SECS:
+      FW_MCP_TIMEOUT_SECS:
+      FW_MCP_LIST_TTL_SECS:
+      FW_MCP_MAX_RESPONSE_BYTES:
+      FW_POLICY_POLL_SECS:
+      FW_PROBE_INTERVAL_SECS:
+      # Audit log, usage and export.
+      FW_AUDIT_QUEUE:
+      FW_AUDIT_SYNC_ALL:
+      FW_AUDIT_SYNC_TIMEOUT_MS:
+      FW_AUDIT_CHECKPOINT_SECS:
+      FW_USAGE_QUEUE:
+      FW_USAGE_FLUSH_MS:
+      FW_EXPORT_WEBHOOK_URL:
+      FW_EXPORT_WEBHOOK_SECRET:
+      FW_EXPORT_SYSLOG:
+      FW_EXPORT_BATCH:
+      FW_EXPORT_POLL_MS:
+      # Traces.
+      FW_OTEL_ACCEPT_PARENT:
+      OTEL_EXPORTER_OTLP_ENDPOINT:
+      OTEL_EXPORTER_OTLP_HEADERS:
+      OTEL_SERVICE_NAME:
+      OTEL_RESOURCE_ATTRIBUTES:
+      OTEL_TRACES_SAMPLER:
+      OTEL_TRACES_SAMPLER_ARG:
+    ports:
+      - "8080:8080"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      mock-llm: { condition: service_started }
+
+  # TLS in front of the gateway: `--profile tls up -d`, then use
+  # https://localhost:8443 (see deploy/Caddyfile for the local CA).
+  tls:
+    profiles: ["tls"]
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      FW_TLS_HOST: ${FW_TLS_HOST:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    ports:
+      - "8443:443"
+    depends_on:
+      gateway: { condition: service_started }
+
+  # Run on demand: `--profile seed run --rm seed`.
+  seed:
+    profiles: ["seed"]
+    image: ai-firewall-cli:dev  # one image for migrate, maintenance and seed
+    build: { context: .., target: cli }
+    command: ["seed", "--upstream", "http://mock-llm:9000"]
+    environment: *owner-db
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+volumes:
+  pgdata:
+  caddy-data:

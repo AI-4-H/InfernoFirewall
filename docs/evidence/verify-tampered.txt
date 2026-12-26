@@ -1,0 +1,4 @@
+node drill-node: 17 record(s) (seq 1..17), 2 checkpoint(s) verified
+  PROBLEM BadHash at seq 10: the record does not match its stored hash (edited after it was written)
+  PROBLEM CheckpointMismatch at seq 10: the signed checkpoint for this record has a different hash
+FAILED: 2 problem(s)

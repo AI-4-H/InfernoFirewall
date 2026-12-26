@@ -1,0 +1,23 @@
+[package]
+name = "fw-control"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait = "0.1.92"
+axum = "0.8.9"
+fw-audit = { version = "0.1.0", path = "../fw-audit" }
+fw-core = { version = "0.1.0", path = "../fw-core" }
+fw-policy = { version = "0.1.0", path = "../fw-policy" }
+fw-schema = { version = "0.1.0", path = "../fw-schema" }
+fw-store = { version = "0.1.0", path = "../fw-store" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tracing = "0.1.44"
+uuid = { version = "1.26.1", features = ["v4"] }
+
+[lints]
+workspace = true

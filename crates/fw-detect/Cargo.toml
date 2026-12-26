@@ -1,0 +1,43 @@
+[package]
+name = "fw-detect"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait = "0.1.92"
+base64 = "0.23.1"
+fw-core = { version = "0.1.0", path = "../fw-core" }
+fw-schema = { version = "0.1.0", path = "../fw-schema" }
+hex = "0.4.3"
+ndarray = { version = "0.17.2", optional = true }
+ort = { version = "2.0.0-rc.10", default-features = false, features = ["load-dynamic", "std", "ndarray"], optional = true }
+percent-encoding = "2.3.2"
+regex = "1.13.1"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+serde_yaml_ng = { version = "0.10.0", optional = false }
+sha2 = "0.11.0"
+thiserror = "2.0.21"
+tokenizers = { version = "0.23.2", default-features = false, features = ["unstable_wasm"], optional = true }
+tokio = { version = "1.54.1", features = ["sync", "time", "rt", "macros"] }
+tracing = "0.1.44"
+unicode-normalization = "0.1.26"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+hex = "0.4.3"
+sha2 = "0.11.0"
+uuid = { version = "1.26.1", features = ["v4"] }
+axum = "0.8.9"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "test-util"] }
+
+[features]
+# ONNX encoder backend. Loads libonnxruntime at run time (set ORT_DYLIB_PATH),
+# so building needs no native download.
+onnx = ["dep:ort", "dep:tokenizers", "dep:ndarray"]

@@ -1,0 +1,31 @@
+{
+  "_comment": "Copy to benchmark.json on each hardware profile. Paths are relative to this file. Build fw with: cargo build --release -p fw-cli --features onnx",
+  "hardware": "12th-gen Intel 6-core, CPU only",
+  "fw": "../target/release/fw",
+  "data": {
+    "calibration": "data/built/calibration.jsonl",
+    "test": "data/built/test.jsonl",
+    "bench_texts": "data/bench_texts.jsonl"
+  },
+  "calibration": {"alpha": 0.05, "delta": 0.1, "train_sources": ["every source name that appears in train.jsonl"]},
+  "require_heads": ["injection", "exfiltration"],
+  "candidates": [
+    {
+      "name": "deberta-small-int8",
+      "kind": "onnx",
+      "model": "artifacts/deberta-small/model.int8.onnx",
+      "tokenizer": "artifacts/deberta-small/tokenizer.json",
+      "threads": 6,
+      "ort_dylib": "/path/to/libonnxruntime.so",
+      "license": {"model": "see docs/model-licences.md", "commercial_use_verified": false}
+    },
+    {
+      "name": "candidate-via-adapter",
+      "kind": "http",
+      "url": "http://127.0.0.1:8089/score",
+      "server_cmd": ["python3", "serve_http.py", "--adapter", "adapters.my_candidate:score_texts", "--serialize", "--port", "8089"],
+      "server_start_seconds": 300,
+      "license": {"commercial_use_verified": false}
+    }
+  ]
+}
