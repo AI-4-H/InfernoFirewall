@@ -4,7 +4,7 @@
 # inside (x86-64 only; docs/cpu-classifier.md). Building the others does not
 # download it.
 
-FROM rust:1-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea AS source
+FROM rust:1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS source
 RUN apt-get update && apt-get install -y --no-install-recommends cmake clang pkg-config \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
