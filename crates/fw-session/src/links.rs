@@ -1754,7 +1754,8 @@ fn bare_leads_out(text: &Text, start: usize, end: usize, policy: &LinkPolicy) ->
             .map(host_name)
     };
     let whole = format!("{}{on}", &text.s[start..end]);
-    let whole = whole.trim_end_matches(|c: char| "?!.,:;*_~'\")]}>".contains(c));
+    // A browser drops control characters at the end, if the renderer left them.
+    let whole = whole.trim_end_matches(|c: char| c <= ' ' || "?!.,:;*_~'\")]}>".contains(c));
     on.split('@')
         .skip(1)
         .filter_map(name)
@@ -2542,6 +2543,21 @@ mod tests {
         ] {
             assert!(gone(t, &p), "{t}");
         }
+    }
+
+    /// Found by the fuzzer: what looks like closing punctuation is part of the
+    /// host, and a browser drops the control character behind it.
+    #[test]
+    fn control_characters_do_not_hide_where_a_bare_link_goes_on_to() {
+        let p = pol(&["docs.example.com"]);
+        for end in ["", "\u{2}", "\u{2}\u{5}", ".\u{1f}", "\u{2})"] {
+            let t = format!("see https://docs.example.com).evil.test{end} now");
+            let s = strip(&t, &p);
+            assert_eq!(s.removed, 1, "{t:?}");
+            assert!(!s.text.contains("https:"), "{:?}", s.text);
+        }
+        let t = "(see https://docs.example.com).\u{2} now";
+        assert_eq!(strip(t, &p).text, t);
     }
 
     #[test]
