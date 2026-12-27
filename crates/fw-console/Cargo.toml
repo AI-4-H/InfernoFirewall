@@ -18,7 +18,7 @@ fw-policy = { version = "0.1.0", path = "../fw-policy" }
 fw-schema = { version = "0.1.0", path = "../fw-schema" }
 fw-session = { version = "0.1.0", path = "../fw-session" }
 fw-store = { version = "0.1.0", path = "../fw-store" }
-jsonschema = { version = "0.60.2", default-features = false }
+jsonschema = { version = "0.61.2", default-features = false }
 futures-util = "0.3.34"
 jsonwebtoken = { version = "10.3.0", features = ["aws_lc_rs"] }
 base64 = "0.23.1"
