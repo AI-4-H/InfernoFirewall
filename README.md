@@ -30,8 +30,9 @@ Know this before you use it:
   CPU model, a short message takes about 0.1 s and a long document seconds.
 - **The packaged injection model is a help, not a guarantee.** It missed about a third of the attacks in our
   test, and has not been calibrated on real traffic. Protection rests on policy, not on the model.
-- **Keep it off the open internet.** There is no limit on failed sign-ins or on requests at once. Put it in a
-  private network or behind a proxy that limits both.
+- **Keep it off the open internet.** It limits wrong keys per address, and requests and connections at once. It
+  does not limit how much one key may ask, and it cannot stop a flood from many addresses. Put it in a private
+  network or behind a proxy that does.
 - **Instructions are read in English only.** "Do not use any tools" becomes a rule; the same sentence in
   another language does not.
 - **No independent security review yet.** The [threat model](docs/threat-model.md) lists the known gaps, the
