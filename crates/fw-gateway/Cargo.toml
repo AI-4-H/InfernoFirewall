@@ -56,7 +56,7 @@ opentelemetry = { version = "0.33.0", default-features = false, features = ["tra
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace", "testing"] }
 tracing-subscriber = { version = "0.3.23", features = ["registry"] }
 tokio-tungstenite = "0.29.0"
-sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "json"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "json"] }
 tower = { version = "0.5.3", features = ["util"] }
 
 [dev-dependencies.fw-store]
