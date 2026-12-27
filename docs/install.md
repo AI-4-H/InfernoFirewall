@@ -165,7 +165,7 @@ curl -fs https://gw.example.internal:8080/healthz
 
 - Forward `/v1/`, `/mcp`, and (if you use it) `/console` and the approvals API.
 - Set `FW_TRUSTED_PROXIES` to the proxy's address so usage rows and decision records name the client,
-  not the proxy.
+  not the proxy, and wrong API keys count against the client that sends them.
 
 **Network, either way:**
 
@@ -174,6 +174,19 @@ curl -fs https://gw.example.internal:8080/healthz
   allow the gateway out only to the model hosts it needs.
 - Give the gateway no route to the cloud metadata address. The gateway refuses link-local addresses
   itself, but the network should too.
+
+## Check the audit log on a schedule
+
+```sh
+fw --database-url "$OWNER_URL" audit verify --tenant acme \
+   --public-key <pinned public key> --anchor /var/lib/fw-audit/anchors.json
+```
+
+It fails (exit status 1) if a record was changed, removed or put in. The anchor file is what shows that the end
+of a chain, its checkpoints or a whole chain is gone: it remembers where each chain ended, and is brought up to
+date by every check that finds the log in order. The first run creates it. Run this once a day or more often from
+a machine, or at least with a file, that whoever can write to the database cannot reach. If the file is lost,
+the next run starts a new one, and what happened before cannot be compared any more.
 
 ## What is stored about conversations
 
@@ -195,8 +208,8 @@ fw session log-purge --tenant acme --all                                  # or -
 - A running gateway follows a change within seconds. It applies to new entries: what is there keeps its
   text until its time is up or you purge it. Backups keep their own copies.
 - Changes and purges are on the audit chain. The audit log itself holds facts and scores, not text.
-- **Not covered:** a call held for approval is stored with its full arguments, because a person has to read
-  them, and has no end date yet.
+- A call held for approval is stored with its full arguments, because a person has to read them. They are
+  deleted when the approval is over and as old as the retention above (the hash of the arguments stays).
 
 To recognise messages it has already checked, the gateway also keeps a hash of each message for 30 days.
 
@@ -264,8 +277,9 @@ docker compose -f deploy/docker-compose.yml --env-file .env cp tls:/data/caddy/p
 curl --cacert fw-local-ca.crt https://localhost:8443/v1/models -H "Authorization: Bearer $FW_DEMO_KEY_ALICE"
 ```
 
-Streams are flushed as they arrive and `/metrics` is refused on the TLS port. Plain `:8080` stays
-published for local use; remove that port mapping when clients should only reach the gateway over TLS.
+Streams are flushed as they arrive and `/metrics` is refused on the TLS port. Plain `:8080` is reachable
+from the machine itself only. If the gateway has its own certificate, set `FW_PUBLISH_ADDRESS=0.0.0.0` in
+`.env` so that other machines reach it. Do not do that without TLS: API keys would cross the network readable.
 
 **Trying the MCP gateway.** Register the mock server, approve a tool, and rebuild the bundle so it holds
 the tool at the pin the server presents:

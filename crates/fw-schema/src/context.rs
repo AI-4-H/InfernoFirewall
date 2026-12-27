@@ -69,6 +69,11 @@ impl Default for Budgets {
     }
 }
 
+/// Label in `taint`: the session read a text too long to be checked whole. The
+/// classifier read its beginning, its end and samples of the rest; the patterns
+/// read all of it (up to 32 MiB).
+pub const PARTLY_CHECKED: &str = "partly_checked";
+
 /// Session-derived facts handed to the policy engine with every request.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionFacts {

@@ -28,6 +28,7 @@ use tokio_rustls::TlsAcceptor;
 
 pub mod cert;
 mod listener;
+pub mod serve;
 #[cfg(feature = "testing")]
 pub mod testing;
 

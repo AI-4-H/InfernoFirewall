@@ -13,6 +13,7 @@ pub mod dlp;
 pub mod error;
 pub mod guard;
 mod habits;
+pub mod limits;
 pub mod mcp;
 pub mod metrics;
 pub mod probes;
@@ -75,6 +76,7 @@ pub struct Inner {
     pub recorder: EventRecorder,
     pub upstream: Upstream,
     pub auth_cache: TtlCache<[u8; 32], AuthInfo>,
+    pub limits: limits::Limits,
     pub route_cache: TtlCache<(Uuid, String), fw_store::ModelRoutes>,
     /// M18: active kill-switch block hits, invalidated by the store listener.
     pub block_cache: Arc<TtlCache<String, BTreeSet<String>>>,
@@ -291,6 +293,7 @@ impl AppState {
             .map(|key| collect::spawn(pool.clone(), detector.clone(), key));
         let (habits, proposed) = tokio::sync::mpsc::channel(habits::QUEUE);
         let state = Arc::new(Inner {
+            limits: limits::Limits::new(&config),
             config,
             pool,
             pipeline,
@@ -528,6 +531,10 @@ impl AppState {
             c.smtp_from.as_deref(),
             c.public_url.as_deref(),
             c.notify_timeout,
+            fw_notify::Options {
+                deny_private: c.upstream_deny_private,
+                show_args: c.notify_args,
+            },
         )?;
         let st = self.clone();
         tokio::spawn(async move {
@@ -728,12 +735,24 @@ impl AppState {
         if let Some(hit) = self.auth_cache.get(&hash) {
             return Ok(hit);
         }
+        // Not shaped like a key of this gateway: refused without a lookup.
+        if !secret.starts_with(fw_store::auth::KEY_PREFIX) {
+            return Err(ApiError::unauthorized("Invalid API key."));
+        }
+        let from = fw_store::auth::client();
+        self.limits
+            .may_try(&hash, from)
+            .map_err(ApiError::too_many_wrong_keys)?;
         match fw_store::auth::authenticate(&self.pool, secret).await {
             Ok(Some(info)) => {
+                self.limits.key_worked(hash);
                 self.auth_cache.put(hash, info.clone());
                 Ok(info)
             }
-            Ok(None) => Err(ApiError::unauthorized("Invalid API key.")),
+            Ok(None) => {
+                self.limits.key_failed(&hash, from);
+                Err(ApiError::unauthorized("Invalid API key."))
+            }
             Err(e) => {
                 tracing::error!(error = %e, "authentication lookup failed");
                 Err(ApiError::firewall_unavailable())
@@ -776,6 +795,7 @@ pub fn router(state: AppState) -> Router {
         classifier: running_classifier(&state.detector),
     });
     let counted = state.clone();
+    let limited = state.clone();
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/readyz", get(readyz))
@@ -816,6 +836,8 @@ pub fn router(state: AppState) -> Router {
                 .route_layer(axum::middleware::from_fn(trace::layer))
                 .layer(DefaultBodyLimit::max(1024 * 1024)),
         )
+        // Around everything: these hold for callers nobody has identified yet.
+        .layer(axum::middleware::from_fn_with_state(limited, limits::layer))
 }
 
 /// The console's health page reads this process's counters.

@@ -36,6 +36,27 @@ pub struct Deliverer {
     http: reqwest::Client,
     smtp: Option<(AsyncSmtpTransport<Tokio1Executor>, Mailbox)>,
     public_url: Option<String>,
+    options: Options,
+}
+
+/// How notices are sent.
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    /// Also refuse destinations on private addresses. Link-local ones and the
+    /// metadata services are always refused.
+    pub deny_private: bool,
+    /// Put the call's arguments in a request for approval. Without them the
+    /// approver has to open it.
+    pub show_args: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            deny_private: false,
+            show_args: true,
+        }
+    }
 }
 
 impl Deliverer {
@@ -46,11 +67,10 @@ impl Deliverer {
         smtp_from: Option<&str>,
         public_url: Option<&str>,
         timeout: Duration,
+        options: Options,
     ) -> Result<Self, String> {
-        let http = reqwest::Client::builder()
+        let http = fw_store::netguard::client(options.deny_private)
             .timeout(timeout)
-            // A destination that redirects is not the destination that was configured.
-            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| format!("http client: {e}"))?;
         let smtp = match (smtp_url, smtp_from) {
@@ -69,7 +89,30 @@ impl Deliverer {
             http,
             smtp,
             public_url: public_url.map(|u| u.trim_end_matches('/').to_string()),
+            options,
         })
+    }
+
+    /// A request to `url`, when it is a place the gateway connects to.
+    fn post(&self, url: &str) -> Result<reqwest::RequestBuilder, String> {
+        let bad = || "the destination is not a valid URL".to_string();
+        let mut u = reqwest::Url::parse(url).map_err(|_| bad())?;
+        // Not part of where it leads; the check does not take them.
+        u.set_fragment(None);
+        u.set_username("").map_err(|()| bad())?;
+        u.set_password(None).map_err(|()| bad())?;
+        fw_store::netguard::check_destination(u.as_str(), self.options.deny_private)?;
+        Ok(self.http.post(url))
+    }
+
+    /// The arguments as a notice shows them.
+    fn args<'a>(&self, a: &'a Approval) -> std::borrow::Cow<'a, Approval> {
+        if self.options.show_args {
+            return std::borrow::Cow::Borrowed(a);
+        }
+        let mut a = a.clone();
+        a.args = "(not shown here; open the request to see them)".into();
+        std::borrow::Cow::Owned(a)
     }
 
     pub fn has_email(&self) -> bool {
@@ -84,26 +127,25 @@ impl Deliverer {
         delivery_id: &str,
         a: &Approval,
     ) -> Result<(), String> {
+        let a = &*self.args(a);
         match cfg {
             NotifierConfig::Webhook { url, secret } => {
                 let body = serde_json::to_vec(&webhook_body(a, self.link(a)))
                     .map_err(|e| e.to_string())?;
                 let mut req = self
-                    .http
-                    .post(url)
+                    .post(url)?
                     .header("content-type", "application/json")
                     .header("x-fw-delivery", delivery_id)
                     .header("x-fw-event", "approval.requested");
                 if let Some(secret) = secret {
-                    req = req.header("x-fw-signature", format!("sha256={}", sign(secret, &body)));
+                    req = signed(req, secret, &body);
                 }
                 ok_status(req.body(body).send().await)
             }
             NotifierConfig::Slack { url } => {
                 let text = slack_text(a, self.link(a).as_deref());
                 ok_status(
-                    self.http
-                        .post(url)
+                    self.post(url)?
                         .json(&serde_json::json!({"text": text}))
                         .send()
                         .await,
@@ -153,21 +195,19 @@ impl Deliverer {
                 let body = serde_json::to_vec(&alert_webhook_body(alert, self.console_link()))
                     .map_err(|e| e.to_string())?;
                 let mut req = self
-                    .http
-                    .post(url)
+                    .post(url)?
                     .header("content-type", "application/json")
                     .header("x-fw-delivery", delivery_id)
                     .header("x-fw-event", "alert.matched");
                 if let Some(secret) = secret {
-                    req = req.header("x-fw-signature", format!("sha256={}", sign(secret, &body)));
+                    req = signed(req, secret, &body);
                 }
                 ok_status(req.body(body).send().await)
             }
             NotifierConfig::Slack { url } => {
                 let text = alert_slack_text(alert, self.console_link().as_deref());
                 ok_status(
-                    self.http
-                        .post(url)
+                    self.post(url)?
                         .json(&serde_json::json!({"text": text}))
                         .send()
                         .await,
@@ -223,6 +263,29 @@ fn sign(secret: &str, body: &[u8]) -> String {
         .expect("HMAC accepts any key length");
     mac.update(body);
     hex::encode(mac.finalize().into_bytes())
+}
+
+/// Both signatures: over the body, and over the time and the body. With the
+/// second a receiver can refuse a delivery that somebody recorded and sent
+/// again.
+fn signed(req: reqwest::RequestBuilder, secret: &str, body: &[u8]) -> reqwest::RequestBuilder {
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+        .to_string();
+    req.header("x-fw-signature", signature(secret, body))
+        .header("x-fw-signature-v2", signature_v2(secret, &at, body))
+        .header("x-fw-timestamp", at)
+}
+
+/// `X-FW-Signature-V2` for a delivery made at `timestamp` (`X-FW-Timestamp`,
+/// seconds since 1970): over the timestamp, a full stop and the body.
+pub fn signature_v2(secret: &str, timestamp: &str, body: &[u8]) -> String {
+    let mut text = Vec::with_capacity(timestamp.len() + 1 + body.len());
+    text.extend_from_slice(timestamp.as_bytes());
+    text.push(b'.');
+    text.extend_from_slice(body);
+    signature(secret, &text)
 }
 
 /// The signature a receiver should expect for `body` under `secret`.
@@ -512,6 +575,44 @@ mod tests {
         // An alert is about a decision already committed; it never carries
         // the arguments of a call still waiting for approval.
         assert!(!plain.contains("Arguments"));
+    }
+
+    #[test]
+    fn a_notice_can_leave_the_arguments_out() {
+        let a = Approval {
+            id: Default::default(),
+            session_id: "s".into(),
+            principal_id: None,
+            requested_by: "alice".into(),
+            tool_name: "mail/send".into(),
+            tool_version: None,
+            args_hash: "h".into(),
+            args: r#"{"body":"private"}"#.into(),
+            call_id: None,
+            reason_code: "r".into(),
+            reason: "r".into(),
+            state: "pending".into(),
+            decider: None,
+            decider_id: None,
+            decision_note: None,
+            expires_at: "soon".into(),
+            created_at: "now".into(),
+            decided_at: None,
+            consumed_at: None,
+        };
+        for show_args in [true, false] {
+            let options = Options {
+                deny_private: false,
+                show_args,
+            };
+            let d = Deliverer::new(None, None, None, Duration::from_secs(1), options).unwrap();
+            let shown = d.args(&a);
+            assert_eq!(plain_text(&shown, None).contains("private"), show_args);
+            assert_eq!(
+                webhook_body(&shown, None).to_string().contains("private"),
+                show_args
+            );
+        }
     }
 
     #[test]

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use fw_core::{Ctx, Stage, StageResult, Verdict};
-use fw_schema::{Event, Role, Scores, Source, TenantId};
+use fw_schema::{Event, Role, Scores, Source, TenantId, PARTLY_CHECKED};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -143,7 +143,8 @@ pub struct DetectorConfig {
     pub classifier_timeout: Duration,
     pub on_classifier_error: FailMode,
     pub settings_ttl: Duration,
-    /// Texts longer than this are scanned head and tail only.
+    /// Texts longer than this are scanned head and tail only, and the event
+    /// says so. More than a request or a reply may have by default.
     pub max_scan_bytes: usize,
 }
 
@@ -154,7 +155,7 @@ impl Default for DetectorConfig {
             classifier_timeout: Duration::from_millis(250),
             on_classifier_error: FailMode::Closed,
             settings_ttl: Duration::from_secs(30),
-            max_scan_bytes: 256 * 1024,
+            max_scan_bytes: 32 * 1024 * 1024,
         }
     }
 }
@@ -206,7 +207,26 @@ pub struct Detection {
 /// v3: the ONNX backend scores what does not fit the model's context as further
 /// rows (it used to be cut off), and a model that only knows injection does not
 /// score model output.
-pub const PREPROCESSING_VERSION: &str = "detect-v3";
+///
+/// v4: accents are folded away, every encoded segment is decoded, a word edge
+/// looks at English letters only, and long texts are scanned whole.
+pub const PREPROCESSING_VERSION: &str = "detect-v4";
+
+/// Texts longer than this are scanned on a thread of their own: half a second
+/// of pattern matching must not hold up the other requests.
+const LONG_TEXT: usize = 64 * 1024;
+
+async fn scan(patterns: &Arc<PatternSet>, text: &str) -> Vec<crate::patterns::Finding> {
+    if text.len() <= LONG_TEXT {
+        return patterns.scan(text);
+    }
+    let (p, t) = (patterns.clone(), text.to_string());
+    match tokio::task::spawn_blocking(move || p.scan(&t)).await {
+        Ok(found) => found,
+        // Only when the runtime is shutting down.
+        Err(_) => patterns.scan(text),
+    }
+}
 
 /// `Scores` with `PartialEq`/serde for the audit record.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
@@ -472,7 +492,7 @@ impl Detector {
     /// through a decoded view (base64, hex, ...) carry offsets into the
     /// decoded text; their `view` says so.
     pub async fn scan_text(&self, tenant: TenantId, text: &str) -> Vec<crate::patterns::Finding> {
-        self.compiled(tenant).await.patterns.scan(text)
+        scan(&self.compiled(tenant).await.patterns, text).await
     }
 
     /// Does `action` serve `task`? `None` when nobody is asked: there is no
@@ -526,7 +546,7 @@ impl Detector {
         for p in &pieces {
             let (text, cut) = clip(p.text, self.cfg.max_scan_bytes);
             truncated |= cut;
-            findings.extend(settings.patterns.scan(&text));
+            findings.extend(scan(&settings.patterns, &text).await);
             if p.classify {
                 if !classify_text.is_empty() {
                     classify_text.push_str("\n\n");
@@ -668,6 +688,12 @@ impl Stage for DetectStage {
             ctx.unscored = Some(keep);
         }
         let s = &mut ctx.session;
+        // What the session has read stays with it, like any other label.
+        let inbound = matches!(event, Event::Prompt { .. } | Event::ToolResult { .. });
+        let skipped = d.classifier.as_ref().is_some_and(|c| c.windows_skipped > 0);
+        if inbound && (d.truncated || skipped) {
+            s.taint.insert(PARTLY_CHECKED.into());
+        }
         s.data_classes.extend(d.data_classes.iter().cloned());
         s.scores.raise(&d.scores.into());
         // M17: pack hits ride the session signals as `content:<pack>`.

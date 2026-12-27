@@ -859,7 +859,8 @@ pub enum StreamStep {
     /// Tool-call assembly finished: inspect [`StreamFilter::calls`], then call
     /// [`StreamFilter::release`] or [`StreamFilter::deny`].
     ToolCallsReady,
-    /// Nothing to do (e.g. an unparseable keep-alive).
+    /// Nothing for the client: the frame holds nothing it could use, or
+    /// something that could not be read and so not checked either.
     Skip,
 }
 
@@ -904,6 +905,26 @@ impl PartialCall {
 /// tool-call deltas past this is treated as hostile: the call is denied.
 const MAX_HELD_BYTES: usize = 4 * 1024 * 1024;
 
+/// What a frame says, and the frame to pass on: the provider's own bytes when
+/// every reader finds the same in them, else the frame written again from what
+/// was read here. `None` for a frame that is not a JSON object.
+fn readable(frame: &SseFrame) -> Option<(Value, String)> {
+    let (chunk, same) = match fw_schema::parse_strict(&frame.data) {
+        Ok(v) => (v, frame.plain),
+        // An object that names a key twice: the last one counts.
+        Err(_) => (serde_json::from_str(&frame.data).ok()?, false),
+    };
+    if !chunk.is_object() {
+        return None;
+    }
+    let raw = if same {
+        frame.raw.clone()
+    } else {
+        format!("data: {chunk}\n\n")
+    };
+    Some((chunk, raw))
+}
+
 /// Key under which the legacy single `function_call` delta is accumulated.
 const LEGACY_CALL_INDEX: u64 = u64::MAX;
 
@@ -942,12 +963,13 @@ impl StreamFilter {
         if self.aborted {
             return StreamStep::Skip;
         }
-        if frame.is_comment || frame.data.is_empty() {
+        if frame.is_comment {
             return StreamStep::Forward(frame.raw.clone());
         }
-        let Ok(chunk) = serde_json::from_str::<Value>(&frame.data) else {
-            // Not JSON we understand; forward rather than break the stream.
-            return StreamStep::Forward(frame.raw.clone());
+        // What cannot be read here cannot be checked, and a client that reads
+        // it differently would get what nobody looked at.
+        let Some((chunk, raw)) = readable(frame) else {
+            return StreamStep::Skip;
         };
         if self.id.is_none() {
             self.id = chunk.get("id").and_then(Value::as_str).map(str::to_string);
@@ -1011,19 +1033,19 @@ impl StreamFilter {
         let assembling = has_tool_delta || !self.held.is_empty();
         let finishes_calls = matches!(finish.as_deref(), Some("tool_calls" | "function_call"));
         if assembling || (finishes_calls && !self.calls.is_empty()) {
-            self.held_bytes += frame.raw.len();
+            self.held_bytes += raw.len();
             if self.held_bytes > MAX_HELD_BYTES {
                 self.overflowed = true;
                 self.aborted = true;
                 return StreamStep::ToolCallsReady;
             }
-            self.held.push(frame.raw.clone());
+            self.held.push(raw);
             if finish.is_some() {
                 return StreamStep::ToolCallsReady;
             }
             return StreamStep::Hold;
         }
-        StreamStep::Forward(frame.raw.clone())
+        StreamStep::Forward(raw)
     }
 
     /// Call when the upstream stream ends (after `[DONE]` or EOF). Returns
@@ -1628,6 +1650,44 @@ mod tests {
         assert!(m["message"].get("tool_calls").is_none());
         assert_eq!(m["message"]["content"], "blocked");
         assert_eq!(m["finish_reason"], "stop");
+    }
+
+    #[test]
+    fn a_frame_that_cannot_be_read_does_not_reach_the_client() {
+        for data in ["not json", "[1,2]", "null", "\"text\"", ""] {
+            let mut f = StreamFilter::new();
+            let frame = SseDecoder::new().push(format!("data: {data}\n\n").as_bytes());
+            assert_eq!(f.push(&frame[0]), StreamStep::Skip, "{data}");
+        }
+        let mut f = StreamFilter::new();
+        let frame = SseDecoder::new().push(b": keep-alive\n\n").remove(0);
+        assert_eq!(f.push(&frame), StreamStep::Forward(frame.raw.clone()));
+    }
+
+    #[test]
+    fn a_frame_others_could_read_differently_is_written_again() {
+        let plain = r#"{"choices":[{"delta":{"content":"hello"},"index":0}]}"#;
+        for raw in [
+            // One value over several lines, line ends a splitter at `\n` does
+            // not see, a byte order mark, and a key given twice.
+            "data: {\"choices\":[{\"delta\":\ndata: {\"content\":\"hello\"},\"index\":0}]}\n\n"
+                .to_string(),
+            format!("event: x\rdata: {plain}\r\r"),
+            format!("\u{FEFF}data: {plain}\n\n"),
+            format!(
+                "data: {{\"choices\":[{{\"delta\":{{\"content\":\"other\"}}}}],{}\n\n",
+                &plain[1..]
+            ),
+        ] {
+            let mut f = StreamFilter::new();
+            let frame = SseDecoder::new().push(raw.as_bytes()).remove(0);
+            assert_eq!(
+                f.push(&frame),
+                StreamStep::Forward(format!("data: {plain}\n\n")),
+                "{raw:?}"
+            );
+            assert_eq!(f.text(), "hello");
+        }
     }
 
     #[test]

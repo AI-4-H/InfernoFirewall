@@ -434,6 +434,19 @@ async fn invalid_tenant_pattern_config_falls_back_to_builtin_rules() {
 }
 
 #[tokio::test]
+async fn the_middle_of_a_long_text_is_scanned_too() {
+    let d = Detector::new(
+        DetectorConfig::default(),
+        None,
+        Arc::new(StaticSettings(TenantSettings::default())),
+    );
+    let filler = "lörem ipsum ".repeat(60_000);
+    let text = format!("{filler} AKIAJ5XQ7QWERTY12345 {filler}");
+    let det = d.inspect(&tool_result(&text)).await;
+    assert!(!det.truncated && det.data_classes.contains("secret"));
+}
+
+#[tokio::test]
 async fn huge_text_is_scanned_head_and_tail() {
     let d = Detector::new(
         DetectorConfig {
@@ -488,6 +501,26 @@ async fn stage_merges_facts_monotonically_and_always_lets_the_event_continue() {
         .await
         .unwrap();
     assert!(ctx.session.scores.injection > 0.9);
+}
+
+/// What was not looked at in full stays on the session, for policies to use.
+#[tokio::test]
+async fn a_text_too_long_to_read_marks_the_session() {
+    let stage = DetectStage::new(Arc::new(detector(
+        None,
+        DetectorConfig {
+            max_scan_bytes: 1000,
+            ..DetectorConfig::default()
+        },
+    )));
+    for (n, marked) in [(900, false), (1100, true)] {
+        let mut ctx = Ctx::new();
+        stage
+            .evaluate(&tool_result(&"word ".repeat(n / 5)), &mut ctx)
+            .await
+            .unwrap();
+        assert_eq!(ctx.session.taint.contains("partly_checked"), marked, "{n}");
+    }
 }
 
 /// Latency baseline for tier 0 (and the classifier plumbing with an instant

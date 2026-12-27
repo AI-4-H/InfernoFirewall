@@ -8,6 +8,8 @@
 //! * `CEDAR:...ENDCEDAR` - reply as a policy assistant would: a sentence and
 //!   the text between the markers in a ```cedar block
 //! * `FAIL500`      - answer HTTP 500
+//! * `FAILWITH <json>` - answer HTTP 400 with exactly that JSON; streamed,
+//!   answer 200 and send it as the only event
 //! * `SLOW`         - wait 300 ms before answering
 //! * `NOUSAGE`      - report no token usage (streamed or not)
 //! * `THINK:...ENDTHINK` - also send the text between the markers as
@@ -263,6 +265,14 @@ async fn chat(
             Json(json!({"error":{"message":"mock failure"}})),
         )
             .into_response();
+    }
+    if let Some((_, said)) = text.split_once("FAILWITH ") {
+        if body["stream"] == true {
+            let events = format!("data: {said}\n\ndata: [DONE]\n\n");
+            return ([(header::CONTENT_TYPE, "text/event-stream")], events).into_response();
+        }
+        let json = [(header::CONTENT_TYPE, "application/json")];
+        return (StatusCode::BAD_REQUEST, json, said.to_string()).into_response();
     }
     if text.contains("SLOW") {
         tokio::time::sleep(Duration::from_millis(300)).await;

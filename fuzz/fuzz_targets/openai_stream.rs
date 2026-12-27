@@ -3,11 +3,11 @@
 //! The input is an upstream SSE stream (the first byte picks the verdict given
 //! when tool calls are ready). Checks:
 //!
-//! - Allowed: every frame comes out unchanged, held tool-call frames
-//!   included, and the JSON frames in their order, so an allowed stream is
-//!   byte-identical. (Keep-alives and frames that are not JSON are passed on
-//!   at once, so they can overtake held tool-call frames.) The stream ends at
-//!   `[DONE]`, as the gateway reads it.
+//! - Allowed: every frame with a JSON object comes out saying the same, held
+//!   tool-call frames included, in their order, and byte for byte when every
+//!   reader finds the same in it. Frames that cannot be read do not come out.
+//!   (Keep-alives are passed on at once, so they can overtake held tool-call
+//!   frames.) The stream ends at `[DONE]`, as the gateway reads it.
 //! - Denied or redacted: the replacement frames are SSE frames carrying JSON.
 //! - Assembled calls never panic, whatever the deltas looked like.
 
@@ -18,24 +18,43 @@ use std::collections::BTreeMap;
 use fw_adapters::{SseDecoder, StreamFilter, StreamStep};
 use libfuzzer_sys::fuzz_target;
 
-/// `sent` is `came` with at most keep-alives and non-JSON frames moved.
+/// What a client reads in the frames: the JSON objects in order, and the
+/// keep-alives in any order. Anything else is in `odd`.
+#[derive(Debug, Default, PartialEq)]
+struct Read {
+    objects: Vec<serde_json::Value>,
+    comments: Vec<String>,
+    odd: Vec<String>,
+}
+
+fn read(stream: &str) -> Read {
+    let mut r = Read::default();
+    // Something always follows, and the last frame may need it: after `\r\n\r`
+    // only the next byte says where the line ends.
+    for f in SseDecoder::new().push(format!("{stream}:").as_bytes()) {
+        match serde_json::from_str::<serde_json::Value>(&f.data) {
+            // Without their line ends: where a frame between two others is left
+            // out, `\r` and `\n` can meet and count as one. Blank lines alone
+            // say nothing.
+            _ if f.is_comment => match f.raw.trim_matches(['\r', '\n']) {
+                "" => {}
+                said => r.comments.push(said.to_string()),
+            },
+            Ok(v) if v.is_object() => r.objects.push(v),
+            _ => r.odd.push(f.raw),
+        }
+    }
+    r.comments.sort();
+    r
+}
+
+/// The client reads in `sent` what the gateway read in `came`, and nothing
+/// that the gateway could not read.
 fn same_stream(sent: &[String], came: &[String]) {
-    let json = |v: &[String]| -> Vec<String> {
-        v.iter()
-            .filter(|raw| {
-                let mut d = SseDecoder::new();
-                d.push(raw.as_bytes())
-                    .first()
-                    .is_some_and(|f| serde_json::from_str::<serde_json::Value>(&f.data).is_ok())
-            })
-            .cloned()
-            .collect()
-    };
-    assert_eq!(json(sent), json(came), "JSON frames changed or reordered");
-    let (mut a, mut b) = (sent.to_vec(), came.to_vec());
-    a.sort();
-    b.sort();
-    assert_eq!(a, b, "frames added, dropped or changed");
+    let sent = read(&sent.concat());
+    let mut came = read(&came.concat());
+    came.odd.clear();
+    assert_eq!(sent, came, "frames added, dropped or changed");
 }
 
 fn well_formed(frames: &[String]) {

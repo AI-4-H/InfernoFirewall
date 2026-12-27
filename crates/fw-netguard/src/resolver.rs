@@ -17,6 +17,19 @@ pub struct GuardedResolver {
     pub setting: Option<&'static str>,
 }
 
+/// A client for a destination somebody configured: it checks the address when it
+/// connects (a literal one never gets that far, see
+/// [`crate::check_destination`]) and follows no redirect, because the place it
+/// leads to is not the one that was configured.
+pub fn client(deny_private: bool) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .dns_resolver(std::sync::Arc::new(GuardedResolver {
+            deny_private,
+            setting: None,
+        }))
+        .redirect(reqwest::redirect::Policy::none())
+}
+
 /// How to allow an address that only `deny_private` refuses.
 pub fn private_hint(setting: Option<&'static str>, deny_private: bool, ip: IpAddr) -> String {
     match setting {

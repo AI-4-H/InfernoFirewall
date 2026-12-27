@@ -48,7 +48,7 @@ function UserManagement({ me, onChange }: { me: Me; onChange: () => void }) {
         <td>{u.kind === "user" ? "Person" : "Service account"}</td>
         <td>{u.teams.length ? <div className="chips">{u.teams.map((t) => <span className="badge" key={t}>{t}</span>)}</div> : <span className="muted">No teams</span>}</td>
         <td><Access roles={u.roles} /></td>
-        <td>{u.keys.filter((k) => !k.revoked_at).length}</td>
+        <td>{u.keys.filter((k) => !k.revoked_at && !k.expired).length}</td>
         <td><button onClick={() => setSelected(u.id)} aria-label={`Manage ${u.name}`}>Manage</button></td>
       </tr>)}{!visible.length && <tr><td colSpan={6} className="muted">{users.length ? "No accounts match your search." : "No users yet. Add a person or service account to get started."}</td></tr>}</tbody>
     </table>}
@@ -92,6 +92,7 @@ function UserDetails({ user, onClose, onChange }: { user: ManagedUser; onClose: 
   const [name, setName] = useState(user.name);
   const [teams, setTeams] = useState(user.teams.join(", "));
   const [keyName, setKeyName] = useState("");
+  const [keyDays, setKeyDays] = useState("90");
   const [secret, setSecret] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [revoke, setRevoke] = useState<UserKey | null>(null);
@@ -110,7 +111,7 @@ function UserDetails({ user, onClose, onChange }: { user: ManagedUser; onClose: 
     e.preventDefault();
     setBusy(true); setError(null);
     try {
-      const result = await api.post<{ secret: string }>(`/users/${user.id}/keys`, { name: keyName.trim() });
+      const result = await api.post<{ secret: string }>(`/users/${user.id}/keys`, { name: keyName.trim(), expires_days: keyDays ? Number(keyDays) : null });
       setSecret(result.secret); setCopied(false); setKeyName("");
       onChange(`API key issued for ${user.name}.`);
     } catch (e) { setError(e as Error); } finally { setBusy(false); }
@@ -139,12 +140,13 @@ function UserDetails({ user, onClose, onChange }: { user: ManagedUser; onClose: 
         {user.keys.map((k) => <tr key={k.id}>
           <td><b>{k.name}</b><div className="mono muted small">{k.prefix}…</div>{k.current && <span className="badge">Current session</span>}<div className="muted small">Created <Time iso={k.created_at} /></div></td>
           <td>{k.last_used_at ? <Time iso={k.last_used_at} /> : <span className="muted">Never</span>}</td>
-          <td><span className={`badge ${k.revoked_at ? "bad" : "ok"}`}>{k.revoked_at ? "Revoked" : "Active"}</span>{k.revoked_at && <div className="small muted"><Time iso={k.revoked_at} /></div>}</td>
-          <td>{!k.revoked_at && <button className="danger" disabled={busy || k.current} onClick={() => setRevoke(k)}>Revoke</button>}</td>
+          <td><span className={`badge ${k.revoked_at || k.expired ? "bad" : "ok"}`}>{k.revoked_at ? "Revoked" : k.expired ? "Expired" : "Active"}</span>{k.revoked_at ? <div className="small muted"><Time iso={k.revoked_at} /></div> : <div className="small muted">{k.expires_at ? <>{k.expired ? "Since" : "Until"} <Time iso={k.expires_at} /></> : "No end date"}</div>}</td>
+          <td>{!k.revoked_at && !k.expired && <button className="danger" disabled={busy || k.current} onClick={() => setRevoke(k)}>Revoke</button>}</td>
         </tr>)}{!user.keys.length && <tr><td colSpan={4} className="muted">No API keys. Issue one below to grant access.</td></tr>}
       </tbody></table>
       <form onSubmit={issue}>
         <Field label="New API key name" help="A label to identify where this key is used."><input value={keyName} onChange={(e) => setKeyName(e.target.value)} placeholder="Work laptop" required maxLength={200} /></Field>
+        <Field label="Works for" help="After that the key is refused, and you issue a new one."><select value={keyDays} onChange={(e) => setKeyDays(e.target.value)}><option value="30">30 days</option><option value="90">90 days</option><option value="365">1 year</option><option value="">No end date</option></select></Field>
         <div className="row end"><button disabled={busy || !keyName.trim()}>Issue API key</button></div>
       </form>
     </Drawer>}

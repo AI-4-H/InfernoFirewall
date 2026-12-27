@@ -9,7 +9,10 @@ publish.workspace = true
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["tokio", "http1"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+hyper = { version = "1.12.0", features = ["server", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
 tokio = { version = "1.54.1", features = ["rt", "net", "time", "sync", "signal", "macros", "io-util"] }
+tower = { version = "0.5.3", features = ["util"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tracing = "0.1.44"
 # Test certificates for this crate's tests and the gateway's and proxy's.

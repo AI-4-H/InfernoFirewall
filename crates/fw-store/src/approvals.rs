@@ -39,7 +39,8 @@ pub struct Approval {
     pub tool_name: String,
     pub tool_version: Option<String>,
     pub args_hash: String,
-    /// The exact arguments, canonical JSON.
+    /// The exact arguments, canonical JSON. Empty once the approval is over
+    /// and older than the tenant keeps text.
     pub args: String,
     pub call_id: Option<String>,
     /// Which rule held the call, and why in words.

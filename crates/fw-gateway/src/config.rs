@@ -42,6 +42,17 @@ pub struct Config {
     /// A revoked key stops working within this window.
     pub auth_cache_ttl: Duration,
     pub max_body_bytes: usize,
+    /// Requests in progress at once, streamed replies included; more are
+    /// answered with 503 (`FW_MAX_CONCURRENT_REQUESTS`, 0 for no limit).
+    pub max_concurrent_requests: usize,
+    /// Time for a request's body to arrive (`FW_REQUEST_BODY_TIMEOUT_SECS`, 0
+    /// for no limit).
+    pub request_body_timeout: Duration,
+    /// Wrong API keys per client address and minute before more of them are
+    /// refused without being looked up (`FW_MAX_WRONG_KEYS`, 0 for no limit).
+    pub max_wrong_keys: u32,
+    /// Connections at once; more wait (`FW_MAX_CONNECTIONS`).
+    pub max_connections: usize,
     /// The most of one provider reply the gateway holds in memory
     /// (`FW_MAX_RESPONSE_BYTES`): a whole reply, or for a stream the text and
     /// the unfinished frame. A larger reply is cut off with an error.
@@ -104,6 +115,8 @@ pub struct Config {
     pub notify_poll_interval: Duration,
     /// Delivery attempts before a notice is given up on (`FW_NOTIFY_MAX_ATTEMPTS`).
     pub notify_max_attempts: i32,
+    /// Show the call's arguments in approval notices (`FW_NOTIFY_ARGS`).
+    pub notify_args: bool,
     /// Time allowed for one delivery (`FW_NOTIFY_TIMEOUT_SECS`).
     pub notify_timeout: Duration,
     /// This process's audit chain name (`FW_NODE_ID`, else `HOSTNAME`). Keep it
@@ -219,6 +232,10 @@ impl Default for Config {
             auth_cache_ttl: Duration::from_secs(5),
             session_carry: Duration::from_secs(3600),
             max_body_bytes: 8 * 1024 * 1024,
+            max_concurrent_requests: 256,
+            request_body_timeout: Duration::from_secs(60),
+            max_wrong_keys: 60,
+            max_connections: 4096,
             max_response_bytes: 16 * 1024 * 1024,
             upstream_header_timeout: Duration::from_secs(30),
             upstream_idle_timeout: Duration::from_secs(120),
@@ -245,6 +262,7 @@ impl Default for Config {
             notify_poll_interval: Duration::from_secs(10),
             notify_max_attempts: 6,
             notify_timeout: Duration::from_secs(10),
+            notify_args: true,
             approval_sweep_interval: Duration::from_secs(30),
             debug_log_requests: false,
             node_id: "node-1".into(),
@@ -266,6 +284,9 @@ impl Default for Config {
     }
 }
 
+/// The longest a looked-up key may be remembered.
+const MAX_AUTH_CACHE_SECS: u64 = 300;
+
 impl Config {
     pub fn from_env() -> Result<Self, String> {
         let mut c = Self::default();
@@ -276,9 +297,20 @@ impl Config {
         c.db_max_connections = num("FW_DB_MAX_CONNECTIONS", c.db_max_connections)?;
         c.fail_open_text = flag("FW_FAIL_OPEN_TEXT", c.fail_open_text)?;
         c.steer = flag("FW_STEER", c.steer)?;
-        c.auth_cache_ttl = Duration::from_secs(num("FW_AUTH_CACHE_TTL_SECS", 5)?);
+        // A revoked key works until its entry expires.
+        let ttl = num("FW_AUTH_CACHE_TTL_SECS", 5)?;
+        if ttl > MAX_AUTH_CACHE_SECS {
+            return Err(format!(
+                "FW_AUTH_CACHE_TTL_SECS may be at most {MAX_AUTH_CACHE_SECS}: a revoked key works for that long"
+            ));
+        }
+        c.auth_cache_ttl = Duration::from_secs(ttl);
         c.session_carry = Duration::from_secs(num("FW_SESSION_CARRY_SECS", 3600)?);
         c.max_body_bytes = num("FW_MAX_BODY_BYTES", c.max_body_bytes)?;
+        c.max_concurrent_requests = num("FW_MAX_CONCURRENT_REQUESTS", c.max_concurrent_requests)?;
+        c.request_body_timeout = Duration::from_secs(num("FW_REQUEST_BODY_TIMEOUT_SECS", 60)?);
+        c.max_wrong_keys = num("FW_MAX_WRONG_KEYS", c.max_wrong_keys)?;
+        c.max_connections = num("FW_MAX_CONNECTIONS", c.max_connections)?;
         c.max_response_bytes = num("FW_MAX_RESPONSE_BYTES", c.max_response_bytes)?;
         c.upstream_header_timeout =
             Duration::from_secs(num("FW_UPSTREAM_HEADER_TIMEOUT_SECS", 30)?);
@@ -311,6 +343,7 @@ impl Config {
         c.notify_poll_interval = Duration::from_secs(num("FW_NOTIFY_POLL_SECS", 10)?);
         c.notify_max_attempts = num("FW_NOTIFY_MAX_ATTEMPTS", c.notify_max_attempts)?;
         c.notify_timeout = Duration::from_secs(num("FW_NOTIFY_TIMEOUT_SECS", 10)?);
+        c.notify_args = flag("FW_NOTIFY_ARGS", c.notify_args)?;
         c.approval_sweep_interval = Duration::from_secs(num("FW_APPROVAL_SWEEP_SECS", 30)?);
         if let Some(n) = var("FW_NODE_ID").or_else(|| var("HOSTNAME")) {
             c.node_id = n.trim().to_string();

@@ -77,6 +77,26 @@ impl ApiError {
             "The firewall could not verify this request and is failing closed.",
         )
     }
+    /// More requests at once than the gateway takes.
+    pub fn overloaded() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "firewall_error",
+            "overloaded",
+            "The firewall is handling as many requests as it can. Try again in a moment.",
+        )
+    }
+    /// Too many wrong API keys from the caller's address.
+    pub fn too_many_wrong_keys(seconds: u64) -> Self {
+        Self::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "invalid_request_error",
+            "too_many_wrong_keys",
+            format!(
+                "Too many wrong API keys came from this address. Try again in {seconds} seconds."
+            ),
+        )
+    }
     /// The classifier could not score this request's new text in time. Nothing
     /// is remembered against the session; sending it again scores it again.
     pub fn not_checked() -> Self {

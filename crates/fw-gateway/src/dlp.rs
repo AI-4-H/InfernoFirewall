@@ -63,6 +63,17 @@ impl Scan {
         }
         Value::Object(m)
     }
+
+    /// Something under `path` has a finding of this class without a place.
+    fn unplaced(&self, class: &str, path: &str) -> bool {
+        self.hits.iter().any(|h| {
+            !h.locatable
+                && h.class == class
+                && h.path
+                    .strip_prefix(path)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    }
 }
 
 /// A key as a JSON pointer token.
@@ -77,6 +88,29 @@ struct Piece {
     text: String,
     /// An object key. It can be found but not replaced.
     key: bool,
+    /// For the text parts of one message read as one text: which string each
+    /// stretch of it came from, as pointer, start and end. Some providers join
+    /// the parts, so a secret cut in two is whole again there.
+    parts: Vec<(String, usize, usize)>,
+}
+
+/// The text parts of a message as one text, when there is more than one.
+fn joined_parts(at: &str, parts: &[Value]) -> Option<Piece> {
+    let mut text = String::new();
+    let mut from = Vec::new();
+    for (j, p) in parts.iter().enumerate() {
+        if let Some(t) = p.get("text").and_then(Value::as_str) {
+            let start = text.len();
+            text.push_str(t);
+            from.push((format!("{at}/{j}/text"), start, text.len()));
+        }
+    }
+    (from.len() > 1).then(|| Piece {
+        path: at.to_string(),
+        text,
+        key: false,
+        parts: from,
+    })
 }
 
 /// Keys shorter than this are not scanned: no secret or identifier fits.
@@ -93,6 +127,7 @@ fn key_piece(at: &str, k: &str, out: &mut Vec<Piece>) {
             path: at.to_string(),
             text: k.to_string(),
             key: true,
+            parts: Vec::new(),
         });
     }
 }
@@ -104,6 +139,7 @@ fn strings(v: &Value, at: String, out: &mut Vec<Piece>) {
             path: at,
             text: t.clone(),
             key: false,
+            parts: Vec::new(),
         }),
         Value::Array(a) => {
             for (i, x) in a.iter().enumerate() {
@@ -157,6 +193,7 @@ fn texts(raw: &Value, unscanned: &mut bool) -> Vec<Piece> {
                             _ => *unscanned = true,
                         }
                     }
+                    out.extend(joined_parts(&here, parts));
                 }
                 ("content", _) => {
                     *unscanned = true;
@@ -175,6 +212,39 @@ fn texts(raw: &Value, unscanned: &mut bool) -> Vec<Piece> {
         }
     }
     out
+}
+
+/// A finding in the joined parts of a message, as one in each part it runs
+/// over. One inside a single part was found there already.
+fn across(piece: &Piece, class: &str, start: usize, end: usize, locatable: bool) -> Vec<Hit> {
+    if !locatable {
+        // In a decoded view: nothing says which parts it is made of, so it
+        // counts for the message unless a part shows the same by itself.
+        return vec![Hit {
+            path: piece.path.clone(),
+            class: class.to_string(),
+            start,
+            end,
+            locatable: false,
+        }];
+    }
+    let hits: Vec<Hit> = piece
+        .parts
+        .iter()
+        .filter(|(_, a, b)| start < *b && *a < end)
+        .map(|(path, a, b)| Hit {
+            path: path.clone(),
+            class: class.to_string(),
+            start: start.max(*a) - a,
+            end: end.min(*b) - a,
+            locatable: true,
+        })
+        .collect();
+    if hits.len() > 1 {
+        hits
+    } else {
+        Vec::new()
+    }
 }
 
 /// Scan the request with the tenant's tier-0 patterns. Only data classes
@@ -228,13 +298,18 @@ pub async fn scan(
                 if !seen.insert((class.to_string(), f.start, f.end, locatable)) {
                     continue;
                 }
-                s.hits.push(Hit {
-                    path: piece.path.clone(),
-                    class: class.to_string(),
-                    start: f.start,
-                    end: f.end,
-                    locatable,
-                });
+                if piece.parts.is_empty() {
+                    s.hits.push(Hit {
+                        path: piece.path.clone(),
+                        class: class.to_string(),
+                        start: f.start,
+                        end: f.end,
+                        locatable,
+                    });
+                } else if locatable || !s.unplaced(class, &piece.path) {
+                    s.hits
+                        .extend(across(piece, class, f.start, f.end, locatable));
+                }
                 if locatable {
                     mask.push((f.start, f.end));
                     last_class = class.to_string();
@@ -551,6 +626,26 @@ mod tests {
     }
 
     /// Twenty distinct keys of one kind, more than the detector reports in a pass.
+    #[test]
+    fn a_secret_cut_over_two_text_parts_is_found_and_taken_out_of_both() {
+        let raw = json!({"messages": [{"role": "user", "content": [
+            {"type": "text", "text": "my key is AKIAJ5XQ7Q"},
+            {"type": "text", "text": "WERTY12345, and mail a@example.com"},
+        ]}]});
+        let s = scan_of(&raw);
+        assert!(s.classes.contains("secret") && !s.unscanned, "{s:?}");
+        // The address is in one part: found once, not again in the joined text.
+        assert_eq!(s.counts()["pii"], 1);
+        let (out, gone, _) = redact(&raw, &s, &["secret".to_string()].into());
+        assert!(gone.contains("secret"));
+        let parts = &out["messages"][0]["content"];
+        assert_eq!(parts[0]["text"], "my key is [REDACTED:secret]");
+        assert_eq!(
+            parts[1]["text"],
+            "[REDACTED:secret], and mail a@example.com"
+        );
+    }
+
     fn many_keys() -> Vec<String> {
         (0..20)
             .map(|i| format!("AKIAQ3EGRZ7XPM2B4K{:02}", i + 10))

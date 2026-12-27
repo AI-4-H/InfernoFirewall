@@ -126,11 +126,13 @@ pub async fn put_settings(pool: &PgPool, tenant: Uuid, s: &Settings, by: &str) -
 /// not hold one long transaction.
 const PRUNE_BATCH: i32 = 10_000;
 
-/// Delete what is past its tenant's retention: entries, and the words of the
-/// instructions a session was given. Returns how many entries went.
+/// Delete what is past its tenant's retention: entries, the words of the
+/// instructions a session was given, and the arguments of calls that were held
+/// for approval, once that is over. Returns how many entries went.
 pub async fn prune(pool: &PgPool) -> Result<i64> {
     let entries = in_batches(pool, "SELECT fw_prune_session_log($1)").await?;
     in_batches(pool, "SELECT fw_prune_instructions($1)").await?;
+    in_batches(pool, "SELECT fw_prune_approval_args($1)").await?;
     Ok(entries)
 }
 

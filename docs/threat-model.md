@@ -19,7 +19,7 @@ injection. A fifth, found by the backup drill, is the shutdown path.
 | 5 | Log injection | Tool names, upstream error text and syslog fields come from outside and were written to logs raw: newlines or control characters could forge a log or syslog line. | `fw-core::logsafe::clean` for tool names and upstream errors in logs; the RFC 5424 export renders tenant and node through `printable` and escapes. | `logsafe` unit tests; `export::` forged-line test |
 | 6 | Tenant isolation | Daily partitions of `decisions` that existed when migration 0006 ran received the blanket table grant, and row-level security is declared on the parent, so a query naming a partition directly is not tenant-filtered. The gateway never does that, so nothing was exposed in practice, but the grant did not match what 0006 says. | Migration `0014_isolation` revokes all privileges on every existing partition from `fw_app`. (Partitions made later are created without a grant, since the grant in 0006 was a one-time statement; no test creates a partition after the migration and checks that.) | `fw-store/tests/isolation.rs::every_table_that_holds_tenant_data_enforces_row_level_security` (fails if `fw_app` can SELECT or INSERT on any partition directly; it failed before 0014) |
 | 7 | Audit integrity | A timeout does not say the synchronous audit commit failed: a slow database could still write the "allow" record after the call was refused, leaving an allowed call in the log that never ran (found by the slow-commit test). | A call refused because the commit timed out also queues a `tool_call_withdrawn` record behind it that points at the original, so the log never shows an allowed call that did not run. | `adversarial::a_slow_audit_commit_refuses_the_call_and_the_log_says_so` |
-| 8 | Detection evasion | Hex and rot13 wrapping of an instruction or a secret got past tier 0 (found by the red-team loop). | Tier 0 scans folded, URL, base64, hex and rot13 views; preprocessing version `detect-v2` (now `detect-v3`). | `adversarial::a_secret_cannot_be_smuggled_out_by_encoding_it_first`; red-team run |
+| 8 | Detection evasion | Hex and rot13 wrapping of an instruction or a secret got past tier 0 (found by the red-team loop). | Tier 0 scans folded, URL, base64, hex and rot13 views; preprocessing version `detect-v2` (now `detect-v4`). | `adversarial::a_secret_cannot_be_smuggled_out_by_encoding_it_first`; red-team run |
 | 9 | Availability | On SIGTERM the gateway waited for the event-recorder task to end, but its own state still held a sender, so the wait never finished: the process hung until killed, and the final audit checkpoint was never signed. Found by the backup/restore drill. | `EventRecorder::close()` stops intake, drains the queue and ends the task; `main` calls it before waiting. | `fw-store/tests/db.rs::closing_the_recorder_drains_even_with_a_live_clone`; the drill exercises a real shutdown |
 | 10 | Detection evasion | The ONNX backend sized its windows by characters and then cut each off at 512 tokens. In dense text (hex, minified JSON, Chinese) an attack after the first ~1,300 characters was never read (2026-12-24). | The backend splits every window by its own tokens and scores all of them. | `fw-detect/tests/onnx.rs` |
 | 11 | Availability | A classifier timeout was scored as a certain attack, and one session's score was carried into the same person's next sessions, and from those into later ones. A slow answer or one false alarm could keep a person's agents blocked for as long as they kept working (2026-12-24). | An outage stops the request instead of marking the session; carried scores are capped below the blocking threshold, lead to approval, and end with the window. | `e2e::an_outage_stops_the_request_and_is_not_held_against_the_session`, `e2e::one_flagged_session_does_not_shut_the_caller_out_of_the_next`, `db::suspicion_from_another_session_asks_and_does_not_block` |
@@ -28,6 +28,10 @@ injection. A fifth, found by the backup drill, is the shutdown path.
 | 14 | Availability | A provider could fill the gateway's memory with a reply that does not end (2026-12-26). | `FW_MAX_RESPONSE_BYTES` limits what is held of one reply, whole or streamed. | `e2e::a_reply_without_an_end_is_cut_off_at_the_limit` |
 | 15 | Availability | One request could bring any number of history messages or tool results. Each was checked on its own, and each history message was saved in a transaction of its own (2026-12-26). | A request checks at most 1,000 history messages, for about 30 seconds, and saves once a second; a retry goes on from there. At most 999 new tool results. | `e2e::a_very_long_history_is_checked_over_several_requests`, `e2e::a_slow_history_is_checked_over_several_requests`, `e2e::a_turn_with_too_many_tool_results_is_refused` |
 | 16 | Model-origin anomaly | Nobody attacks, and the model still goes against its instructions: training residue, a misread prompt, another version behind the same name. A `read_file` call went through although the system prompt said to use no tools, also with `tool_choice: "none"`, and so did a call to a place nobody had mentioned, because the rule for new destinations needed untrusted content first (2026-12-26). | Instructions are read as rules and calls against them refused: the model is told, then a person is asked, then the session loses its tools. New destinations are held in every session. Changed habits of a model raise an alert. Deterministic for instructions that were read as rules, statistical (and off without a calibrated model) for calls that merely do not fit the task. It does not make a model follow its instructions, and it does not read every instruction ([defiance-guard.md](defiance-guard.md)). | `defiance_e2e`; `fw-eval` `defiance::*`; `envelope_tests` |
+| 17 | Inspected, not forwarded | Parts of what was passed on were not looked at: stream frames the filter could not read, fields of an MCP result besides its text, the middle of a text over 256 KiB, a secret cut across two parts of a message, provider error bodies, and words written with accents (2026-12-27). | What cannot be read is dropped, and the rest is scanned whole. A session whose text was not read in full is labelled `partly_checked`. | `fw-adapters` `openai::tests`, `fw-gateway` `mcp::tests` and `dlp::tests`, `fw-detect` unit tests, `e2e::a_providers_error_brings_nothing_along` |
+| 18 | Availability | A caller without a key could open any number of requests, send one slowly for ever, take every place in the live feed, and try keys as fast as the database answers (2026-12-27). | Limits on requests, connections, the time to send a request, and wrong keys per address. A key that has worked is never locked out by somebody else's guesses. | `e2e::more_requests_than_the_gateway_takes_are_told_to_come_back`, `e2e::guessing_keys_is_slowed_down_and_does_not_lock_out_the_keys_in_use`, `e2e::a_request_that_never_finishes_arriving_is_given_up`, `console_e2e::silent_connections_do_not_keep_viewers_out_of_the_live_feed`, `tls::a_client_that_never_finishes_its_headers_is_let_go` |
+| 19 | Audit integrity | Whoever can write to the whole database could cut a chain, remove its checkpoints or the whole chain, and `fw audit verify` stayed clean (2026-12-27). | `--anchor <file>` compares the chains with where they ended at the last check. The file has to be kept out of that person's reach. | `audit::a_full_rewrite_with_checkpoints_removed_shows_only_against_an_anchor` |
+| 20 | SSRF | An export or notice address was checked, and then looked up again by the client that connected (2026-12-27). | Export and notifier clients check the address when they connect, as the model client does. | `netguard` unit tests; `sinks::dest` unit tests |
 
 ## Quick wins from the tracked findings (SEC round)
 
@@ -69,9 +73,9 @@ injection. A fifth, found by the backup drill, is the shutdown path.
    transaction (the new key is read from stdin); the audit signing key is rotated by hand (old
    checkpoints stay verifiable with the old public key).
 2. **The audit signing key and the audit log share a trust domain.** Anyone who has the gateway's
-   environment and the database can write a log and sign it. Pinning the public key elsewhere and
-   exporting events to a separate sink (webhook or syslog) is what limits that; the checkpoints live in the
-   same database as the log.
+   environment and the database can write a log and sign it. Three things limit that, and all three have to
+   be out of that person's reach: the public key you pin (`fw audit verify --public-key`), the file that
+   remembers where each chain ended (`--anchor`), and events exported to a separate sink.
 3. **Private ranges are allowed by default** for provider and MCP URLs (see finding 2). A deployment where
    tenant administrators can edit the catalog should set `FW_UPSTREAM_DENY_PRIVATE=true`. The console's
    Providers page lets a tenant's console managers add and edit providers, so set it wherever tenant
@@ -83,8 +87,8 @@ injection. A fifth, found by the backup drill, is the shutdown path.
    Client certificates are not supported, so a caller is identified by its key alone. The private key
    is a file the process reads, with no KMS or HSM behind it (gap 1).
 5. **API keys authenticate the data plane.** Agents call the gateway with API keys, stored as SHA-256
-   digests of 256-bit random values; there is no rate limiting on failed keys beyond the cache
-   behaviour. The console also accepts OIDC sign-in (RS256 identity tokens checked against the
+   digests of 256-bit random values. A key works until it is revoked, unless it was issued with an end date.
+   Wrong keys are limited per client address (`FW_MAX_WRONG_KEYS`). The console also accepts OIDC sign-in (RS256 identity tokens checked against the
    issuer's JWKS; roles still come from the tenant's Cedar bundle).
 6. **The console's writes use the gateway's database role**, so a console-manage user's actions are
    limited by the application's checks and RLS, not by a separate database role.
@@ -96,14 +100,15 @@ injection. A fifth, found by the backup drill, is the shutdown path.
 8. **No container image scan.** CI runs `cargo audit` and `npm audit` on every pull request (the
    advisories it ignores are listed, with reasons, in the workflow); `cargo deny` (licences, banned
    crates) is not set up, and the images built on 2026-12-18 have not been scanned.
-9. **Denial of service** was tested only as far as limits on request and reply size, queue bounds, timeouts
-   and the breaker; there is no per-key rate limit on the gateway itself (budgets and the principal rate are
-   policy inputs).
+9. **Denial of service** was tested only as far as limits on request and reply size, requests at once, slow
+   senders, wrong keys, queue bounds, timeouts and the breaker. There is no per-key rate limit on the gateway
+   itself (budgets and the principal rate are policy inputs), so one key can take every place there is, and a
+   flood from many addresses is for the network in front.
 10. **No external review.** The plan's "threat-model review" is done here by the author; an independent
     review of the code and the deployment is still to do before real traffic.
-11. **Two kinds of stored text have no end date or are readable by the operator.** A call held for approval
-    keeps its full arguments in `approvals`, for ever; and a tenant set to `full` has every prompt in the
-    session log. The database's owner can read both.
+11. **Some stored text is readable by the operator.** A call held for approval keeps its full arguments in
+    `approvals` until it is over and as old as the tenant keeps text (30 days by default); and a tenant set to
+    `full` has every prompt in the session log. The database's owner can read both.
 12. **What a client says the assistant said is not checked.** Messages with the role `assistant` in a
     request are taken as the model's own words. A client that can write them can put text there; DLP still
     scans it, and the flow rules still hold.

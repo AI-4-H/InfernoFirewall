@@ -596,8 +596,47 @@ fn validate(v: Validator, text: &str) -> bool {
 pub struct PatternSet {
     rules: Vec<Rule>,
     regexes: Vec<Regex>,
-    set: RegexSet,
+    /// Which rules match at all, with the rules' places in `rules`: those with
+    /// fast word edges and the others (see [`fast_edges`]).
+    sets: Vec<(RegexSet, Vec<usize>)>,
     allow: Vec<Regex>,
+}
+
+/// The pattern with `\b` and `\B` looking at English letters, digits and `_`
+/// only, or `None` when that could change what it finds.
+///
+/// Two reasons. The engine reads text with other letters in it about twenty
+/// times slower when a word edge depends on them, which a long text turns into
+/// seconds. And a letter such as `é` put before a key would make the edge
+/// before the key go away, and the key with it. A pattern that may itself
+/// begin or end in such a letter needs the edge to know about them.
+fn fast_edges(p: &str) -> Option<String> {
+    let mut out = String::with_capacity(p.len() + 16);
+    let mut chars = p.chars().peekable();
+    while let Some(c) = chars.next() {
+        if !c.is_ascii() {
+            return None;
+        }
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let e = chars.next()?;
+        match e {
+            'b' | 'B' if chars.peek() != Some(&'{') => {
+                out.push_str("(?-u:\\");
+                out.push(e);
+                out.push(')');
+            }
+            // Letters of any script, or one written as a number.
+            'b' | 'B' | 'w' | 'W' | 'p' | 'P' | 'x' | 'u' | 'U' => return None,
+            _ => {
+                out.push(c);
+                out.push(e);
+            }
+        }
+    }
+    Some(out)
 }
 
 fn compile(p: &str) -> Result<Regex, PatternError> {
@@ -674,14 +713,28 @@ impl PatternSet {
                 validator: None,
             });
         }
-        let regexes = rules
-            .iter()
-            .map(|r| {
-                compile(&r.def.pattern)
-                    .map_err(|e| PatternError::Invalid(format!("rule `{}`: {e}", r.def.id)))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let set = RegexSetBuilder(rules.iter().map(|r| r.def.pattern.as_str()))?;
+        let mut regexes = Vec::with_capacity(rules.len());
+        let mut fast = (Vec::new(), Vec::new());
+        let mut other = (Vec::new(), Vec::new());
+        for (i, r) in rules.iter().enumerate() {
+            let bad = |e| PatternError::Invalid(format!("rule `{}`: {e}", r.def.id));
+            // The pattern as it was written has to be a good one.
+            let written = compile(&r.def.pattern).map_err(bad)?;
+            let ((patterns, places), regex, pattern) = match fast_edges(&r.def.pattern) {
+                Some(p) => (&mut fast, compile(&p).map_err(bad)?, p),
+                None => (&mut other, written, r.def.pattern.clone()),
+            };
+            regexes.push(regex);
+            patterns.push(pattern);
+            places.push(i);
+        }
+        let mut sets = Vec::new();
+        for (patterns, places) in [fast, other] {
+            if !places.is_empty() {
+                let set = RegexSetBuilder(patterns.iter().map(String::as_str))?;
+                sets.push((set, places));
+            }
+        }
         let mut allow = vec![compile(r"^AKIAIOSFODNN7EXAMPLE$")?];
         for a in &cfg.allow {
             allow.push(compile(a)?);
@@ -689,7 +742,7 @@ impl PatternSet {
         Ok(Self {
             rules,
             regexes,
-            set,
+            sets,
             allow,
         })
     }
@@ -704,11 +757,24 @@ impl PatternSet {
         let mut out: Vec<Finding> = Vec::new();
         let mut seen: HashSet<(usize, usize, usize)> = HashSet::new();
         for view in normalize::views(text) {
-            for idx in self.set.matches(&view.text).iter() {
+            let mut matching: Vec<usize> = self
+                .sets
+                .iter()
+                .flat_map(|(set, places)| set.matches(&view.text).into_iter().map(|i| places[i]))
+                .collect();
+            matching.sort_unstable();
+            for idx in matching {
                 let rule = &self.rules[idx];
                 let mut n = 0;
                 for m in self.regexes[idx].find_iter(&view.text) {
-                    if n >= MAX_FINDINGS_PER_RULE || out.len() >= MAX_FINDINGS {
+                    // Past the limit for the text a rule still reports once: many
+                    // harmless matches of one rule must not hide another rule.
+                    let most = if out.len() < MAX_FINDINGS {
+                        MAX_FINDINGS_PER_RULE
+                    } else {
+                        1
+                    };
+                    if n >= most {
                         break;
                     }
                     let matched = m.as_str();
@@ -761,6 +827,87 @@ fn RegexSetBuilder<'a>(pats: impl Iterator<Item = &'a str>) -> Result<RegexSet, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_edges_are_fast_only_where_that_finds_the_same() {
+        assert_eq!(
+            fast_edges(r"\bacme_[a-z]{4}\b").as_deref(),
+            Some(r"(?-u:\b)acme_[a-z]{4}(?-u:\b)")
+        );
+        assert_eq!(fast_edges(r"a\\b").as_deref(), Some(r"a\\b"));
+        for p in [
+            r"\bübergabe\b",
+            r"\b\w+-geheim\b",
+            r"\b\p{L}+",
+            r"\b\x{fc}ber",
+            r"\b{start}x",
+        ] {
+            assert_eq!(fast_edges(p), None, "{p}");
+        }
+        for r in builtin() {
+            assert!(fast_edges(&r.def.pattern).is_some(), "{}", r.def.id);
+        }
+    }
+
+    #[test]
+    fn a_letter_of_another_script_does_not_hide_a_key() {
+        for t in [
+            "éAKIAJ5XQ7QWERTY12345",
+            "AKIAJ5XQ7QWERTY12345é",
+            "日AKIAJ5XQ7QWERTY12345本",
+        ] {
+            assert!(
+                rules_in(t).contains(&"aws_access_key_id".to_string()),
+                "{t}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rule_for_another_language_keeps_its_word_edges() {
+        let set = PatternSet::from_config(&PatternConfig {
+            extra: vec![RuleDef {
+                id: "handover".into(),
+                category: Category::Injection,
+                label: "handover".into(),
+                pattern: r"\bübergabe\b".into(),
+                weight: 0.5,
+            }],
+            ..PatternConfig::default()
+        })
+        .unwrap();
+        let found = |t: &str| set.scan(t).iter().any(|f| f.rule == "handover");
+        assert!(found("die übergabe ist morgen") && !found("die übergaben"));
+    }
+
+    #[test]
+    fn many_matches_of_harmless_rules_do_not_hide_another_rule() {
+        // Enough different findings to reach the limit for one text.
+        let mails: String = (0..40).map(|i| format!("a{i}@example.com ")).collect();
+        let set = PatternSet::from_config(&PatternConfig {
+            extra: (0..40)
+                .map(|i| RuleDef {
+                    id: format!("x{i}"),
+                    category: Category::Pii,
+                    label: "x".into(),
+                    pattern: r"a\d+@example".into(),
+                    weight: 0.1,
+                })
+                .chain([RuleDef {
+                    id: "last".into(),
+                    category: Category::Injection,
+                    label: "last".into(),
+                    pattern: "zzyzx".into(),
+                    weight: 0.9,
+                }])
+                .collect(),
+            ..PatternConfig::default()
+        })
+        .unwrap();
+        let found = set.scan(&format!("{mails} zzyzx"));
+        assert!(found.len() >= MAX_FINDINGS);
+        assert!(found.iter().any(|f| f.rule == "last"));
+    }
     use base64::engine::general_purpose::STANDARD;
     use base64::Engine as _;
 

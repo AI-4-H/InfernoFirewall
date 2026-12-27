@@ -41,6 +41,25 @@ async fn migrations_apply_revert_and_reapply() {
     db.cleanup().await;
 }
 
+/// The application reads which migrations ran, and cannot change it.
+#[tokio::test]
+async fn the_application_cannot_write_the_migration_record() {
+    let db = db!();
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations")
+        .fetch_one(&db.app)
+        .await
+        .unwrap();
+    assert!(n > 0);
+    for sql in [
+        "DELETE FROM _sqlx_migrations",
+        "UPDATE _sqlx_migrations SET success = false",
+    ] {
+        let e = sqlx::query(sql).execute(&db.app).await.unwrap_err();
+        assert!(e.to_string().contains("permission denied"), "{e}");
+    }
+    db.cleanup().await;
+}
+
 #[tokio::test]
 async fn api_key_authentication() {
     let db = db!();
@@ -68,6 +87,17 @@ async fn api_key_authentication() {
         .unwrap()
         .is_none());
 
+    // One with an end date works until then.
+    let short = admin::create_api_key_for(&db.owner, t, p, "short", Some(1))
+        .await
+        .unwrap();
+    assert!(auth::authenticate(&db.app, &short).await.unwrap().is_some());
+    sqlx::query("UPDATE api_keys SET expires_at = now() WHERE name = 'short'")
+        .execute(&db.owner)
+        .await
+        .unwrap();
+    assert!(auth::authenticate(&db.app, &short).await.unwrap().is_none());
+
     // The secret itself is never stored.
     let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM api_keys WHERE key_prefix = $1")
         .bind(&secret[..8])
@@ -83,7 +113,7 @@ async fn api_key_authentication() {
             .unwrap();
     assert_eq!(leaked, 0);
 
-    assert_eq!(admin::revoke_api_keys(&db.owner, t, p).await.unwrap(), 1);
+    assert_eq!(admin::revoke_api_keys(&db.owner, t, p).await.unwrap(), 2);
     assert!(auth::authenticate(&db.app, &secret)
         .await
         .unwrap()
@@ -1179,6 +1209,18 @@ mod session_tests {
         assert!(child.facts.data_classes.contains("secret"));
         assert!((child.facts.scores.injection - 0.9).abs() < 1e-9);
         assert_eq!(child.parent.as_deref(), Some("s1"));
+        assert!(child.known_targets.contains("host:example.com"));
+
+        // Someone else who names it as the parent gets what holds them back,
+        // and not what would let them do more.
+        let eve = admin::create_principal(&db.owner, t, "user", "eve", &[])
+            .await
+            .unwrap();
+        let theirs = session::open(&db.app, t, "eves", eve, Some("s1"), &limits)
+            .await
+            .unwrap();
+        assert!(theirs.facts.taint.contains("untrusted"));
+        assert!(theirs.known_targets.is_empty());
 
         // Taint added to the child never flows back up to the parent.
         session::merge(
@@ -2403,6 +2445,57 @@ mod approvals_tests {
                 .unwrap();
         assert!(created);
         assert_ne!(a.id, d.id);
+        db.cleanup().await;
+    }
+
+    /// The arguments of an approval that is over go when the tenant's text of
+    /// that age goes, and no sooner. The record of it stays.
+    #[tokio::test]
+    async fn the_arguments_of_old_approvals_are_deleted() {
+        let db = db!();
+        let (t, alice, boss_id) = two_people(&db).await;
+        let mut ids = Vec::new();
+        for (s, decide) in [("denied", true), ("open", false), ("recent", true)] {
+            let (a, _) = approvals::request(&db.app, t, &new(s, alice, r#"{"a":1}"#, "h"))
+                .await
+                .unwrap();
+            if decide {
+                approvals::decide(&db.app, t, a.id, false, &boss(boss_id), None)
+                    .await
+                    .unwrap();
+            }
+            ids.push(a.id);
+        }
+        let blank = "UPDATE approvals SET args = '' WHERE id = $1";
+        // Not on the first day, whoever asks.
+        assert!(sqlx::query(blank)
+            .bind(ids[0])
+            .execute(&db.owner)
+            .await
+            .is_err());
+        for sql in [
+            "ALTER TABLE approvals DISABLE TRIGGER approvals_guard",
+            "UPDATE approvals SET decided_at = now() - interval '31 days' WHERE session_id = 'denied'",
+            "UPDATE approvals SET decided_at = now() - interval '29 days' WHERE session_id = 'recent'",
+            "UPDATE approvals SET created_at = now() - interval '31 days' WHERE session_id = 'open'",
+            "ALTER TABLE approvals ENABLE TRIGGER approvals_guard",
+        ] {
+            sqlx::query(sql).execute(&db.owner).await.unwrap();
+        }
+        fw_store::session_log::prune(&db.app).await.unwrap();
+        let mut left = Vec::new();
+        for id in &ids {
+            let a = approvals::get(&db.app, t, *id).await.unwrap().unwrap();
+            assert_eq!(a.args_hash, "h");
+            left.push(!a.args.is_empty());
+        }
+        assert_eq!(left, [false, true, true]);
+        // Never while it is open.
+        assert!(sqlx::query(blank)
+            .bind(ids[1])
+            .execute(&db.owner)
+            .await
+            .is_err());
         db.cleanup().await;
     }
 

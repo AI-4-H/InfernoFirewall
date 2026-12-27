@@ -168,6 +168,8 @@ pub(crate) async fn update(
 #[derive(Deserialize)]
 pub(crate) struct KeyBody {
     name: String,
+    /// The key stops working after this many days; without it, never.
+    expires_days: Option<i32>,
 }
 
 pub(crate) async fn issue_key(
@@ -178,6 +180,13 @@ pub(crate) async fn issue_key(
 ) -> ApiResult {
     let who = require(&st, &headers, ConsoleRole::Manage).await?;
     let name = name(&b.name)?;
+    if b.expires_days.is_some_and(|d| !(1..=3650).contains(&d)) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "bad_expiry",
+            "a key can last from 1 to 3650 days",
+        ));
+    }
     let (users, _) = users::list(&st.pool, who.tenant.0)
         .await
         .map_err(unavailable)?;
@@ -193,10 +202,12 @@ pub(crate) async fn issue_key(
         "console",
         json!({
             "action": "key.create", "user": id, "key": key_id, "name": name, "prefix": key.prefix,
+            "expires_days": b.expires_days,
         }),
     )
     .await?;
-    if !users::issue_key(&st.pool, who.tenant.0, id, key_id, &name, &key)
+    let days = b.expires_days;
+    if !users::issue_key(&st.pool, who.tenant.0, id, key_id, &name, &key, days)
         .await
         .map_err(unavailable)?
     {

@@ -26,6 +26,46 @@ Policy bundles are rebuilt and activated through the normal policy workflow; the
 
 ## Changes by version
 
+### Fixes from the security review (migration 0043)
+
+What they fix: [`../sec-report.md`](../sec-report.md).
+
+- **Migration `0043_expiry`** adds an end date to API keys and deletes the arguments of old approvals. Its down
+  script reverts it, except for deleted arguments, and revokes keys that had expired. **Action:** migrate before
+  you start the new gateways; without 0043 the console cannot list users.
+- **The arguments of a held call are deleted** once its approval is over and as old as the tenant keeps text (30
+  days by default). **Action, if you need them longer:** migrate, set the retention with
+  `fw session log-set --tenant T --retention-days N --by "your name"`, and only then start the new gateways.
+- **API keys can have an end date.** Existing keys keep working without one. Keys from an identity provider's
+  sign-in now stop after 30 days, and the next sign-in issues another. The console suggests 90 days for a new key.
+- **Compose: the gateway's port 8080 is reachable from the same machine only.** **Action, if agents on other
+  machines use it:** set up TLS ([`install.md`](install.md#docker-compose)); with TLS in the gateway itself, set
+  `FW_PUBLISH_ADDRESS=0.0.0.0`. The Caddy port 8443 is open as before.
+- **The gateway takes 256 requests at once** and answers more with `503 overloaded`; streamed replies count
+  until they end. A request's body has 60 seconds to arrive. **Action, if you run more agents than that:** raise
+  `FW_MAX_CONCURRENT_REQUESTS`, and make sure agents retry on 503.
+- **After 60 wrong API keys a minute from one address**, keys that have not worked since the gateway started are
+  refused from there for the rest of the minute (`429 too_many_wrong_keys`). **Action:** behind a proxy, set
+  `FW_TRUSTED_PROXIES`, or every client counts as the proxy's address.
+- **`FW_AUTH_CACHE_TTL_SECS` over 300 stops the gateway from starting.**
+- **`FW_FAIL_OPEN_TEXT` no longer covers tool results**, only what people and the model write.
+- **Detection preprocessing is now `detect-v4`:** accents and more look-alike letters are read as plain ones, texts are
+  read in full, and every encoded piece is decoded. Expect more findings in long and in non-English text.
+- **New taint label `partly_checked`** on sessions with a text that was not read in full. Nothing uses it until
+  your policy does.
+- **A provider's error reaches the agent as message, type, code and parameter only**, and always as JSON.
+- **Stream frames that are not a JSON object are dropped.** A provider that sends such frames was not following
+  the format.
+- **Webhooks carry a second signature.** `X-FW-Signature-V2` covers `<X-FW-Timestamp>.<body>`. The old one is
+  still there. **Action:** check the new one in your receivers, and refuse timestamps more than a few minutes old.
+- **Approval notices to `http://` addresses are refused** unless `FW_EXPORT_ALLOW_HTTP=true`, and notices follow
+  `FW_UPSTREAM_DENY_PRIVATE`. `FW_NOTIFY_ARGS=false` leaves the arguments out of them.
+- **Export sinks follow the address rules when they connect.** An S3 bucket or region with characters such names
+  do not have is refused.
+- **`fw audit verify --anchor <file>`** is new: see [`install.md`](install.md#check-the-audit-log-on-a-schedule).
+- **A new audit record kind**, `approval_not_decided`.
+- **A child session of someone else's session** no longer inherits the targets that session knows.
+
 ### Defiance guard (migration 0042)
 
 What it does: [`defiance-guard.md`](defiance-guard.md).

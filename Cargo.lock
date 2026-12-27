@@ -1683,6 +1683,7 @@ dependencies = [
  "async-stream",
  "async-trait",
  "axum",
+ "base64 0.23.1",
  "bytes",
  "futures-util",
  "fw-adapters",
@@ -1925,11 +1926,14 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "fw-tls",
+ "hyper",
+ "hyper-util",
  "rcgen",
  "reqwest",
  "rustls",
  "tokio",
  "tokio-rustls",
+ "tower",
  "tracing",
 ]
 

@@ -67,13 +67,11 @@ async fn run() -> Result<(), String> {
         t.spawn_reloader();
     }
     // The peer address feeds the client address of usage rows (M16).
-    axum::serve(
-        listener.with_connect_info(),
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal())
-    .await
-    .map_err(|e| format!("server: {e}"))?;
+    let limits = fw_tls::serve::Limits {
+        max_connections: state.config.max_connections,
+        ..Default::default()
+    };
+    fw_tls::serve::serve(listener, app, limits, shutdown_signal()).await;
 
     // `state` still holds a recorder handle, so the writer would never see the
     // channel close on its own: close it explicitly, let it drain its queue,

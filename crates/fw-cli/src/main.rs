@@ -212,6 +212,9 @@ enum KeyCommand {
         principal: String,
         #[arg(long, default_value = "cli")]
         name: String,
+        /// The key stops working after this many days (default: never).
+        #[arg(long, value_parser = clap::value_parser!(i32).range(1..=3650))]
+        expires_days: Option<i32>,
     },
     /// Revoke every active key of a principal.
     Revoke {
@@ -359,9 +362,10 @@ async fn main() -> Result<()> {
                 tenant,
                 principal,
                 name,
+                expires_days,
             } => {
                 let (t, p) = lookup(&pool, &tenant, &principal).await?;
-                let secret = admin::create_api_key(&pool, t, p, &name).await?;
+                let secret = admin::create_api_key_for(&pool, t, p, &name, expires_days).await?;
                 println!("{secret}");
             }
             KeyCommand::Revoke { tenant, principal } => {

@@ -7,8 +7,10 @@ mod args;
 mod context;
 mod event;
 
-pub use args::{CanonicalArgs, SchemaError};
-pub use context::{signals, Approval, Budgets, PrincipalInfo, Scores, SessionFacts};
+pub use args::{parse_strict, CanonicalArgs, SchemaError};
+pub use context::{
+    signals, Approval, Budgets, PrincipalInfo, Scores, SessionFacts, PARTLY_CHECKED,
+};
 pub use event::{
     Event, EventKind, EventMeta, Message, PrincipalId, Role, Source, TenantId, ToolCall, ToolResult,
 };

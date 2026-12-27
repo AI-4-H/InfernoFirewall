@@ -235,6 +235,21 @@ impl Kind {
                 if c.bucket.is_empty() || c.region.is_empty() || c.access_key_id.is_empty() {
                     return Err("s3 needs bucket, region and access_key_id".into());
                 }
+                // Both become part of the address the gateway connects to.
+                let word = |s: &str, extra: &str| {
+                    s.len() <= 255
+                        && s.chars()
+                            .all(|ch| ch.is_ascii_alphanumeric() || extra.contains(ch))
+                        && s.starts_with(|ch: char| ch.is_ascii_alphanumeric())
+                        && s.ends_with(|ch: char| ch.is_ascii_alphanumeric())
+                        && !s.contains("..")
+                };
+                if !word(&c.bucket, "-_.") {
+                    return Err("bucket is letters, digits, - _ and .".into());
+                }
+                if !word(&c.region, "-_") {
+                    return Err("region is letters, digits, - and _".into());
+                }
                 Kind::S3(c)
             }
             "otlp" => {
@@ -316,10 +331,11 @@ impl Destination {
         if kind.needs_credential() && secret.is_none() {
             return Err("this sink needs a credential; set one first".into());
         }
-        let http = reqwest::Client::builder()
+        // Looks the name up once and connects to an address it has checked, so
+        // a DNS server cannot answer the check one way and the connection
+        // another.
+        let http = fw_store::netguard::client(deny_private)
             .timeout(timeout)
-            // A destination that redirects is not the one that was configured.
-            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| format!("http client: {e}"))?;
         Ok(Self {
@@ -347,7 +363,8 @@ impl Destination {
         if b.events.is_empty() {
             return Ok(());
         }
-        // Checked at connect time, not only when the sink was saved.
+        // A literal address never reaches the client's own check, and for a
+        // name this says plainly what is wrong with it.
         if let Some(u) = sink_url(&self.kind) {
             check_http(u, self.deny_private).await?;
         }
@@ -928,6 +945,18 @@ mod tests {
         )
         .unwrap();
         assert!(s3.needs_credential());
+        // Both names go into the address: neither may lead somewhere else.
+        for (bucket, region) in [
+            ("169.254.169.254/x#", "us-east-1"),
+            ("evil.example:8080/", "us-east-1"),
+            ("a@evil.example", "us-east-1"),
+            ("a..b", "us-east-1"),
+            ("b", "x.evil.example/#"),
+            ("b", "us east"),
+        ] {
+            let c = json!({"bucket": bucket, "region": region, "access_key_id": "AK"});
+            assert!(Kind::parse("s3", &c, false).is_err(), "{bucket} {region}");
+        }
         assert!(Destination::new(s3, "json", None, Duration::from_secs(1), false).is_err());
         assert!(Kind::parse("ftp", &json!({}), false).is_err());
         assert!(check_format("syslog", "cef").is_ok());

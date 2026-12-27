@@ -73,17 +73,29 @@ pub async fn create_api_key(
     principal: Uuid,
     name: &str,
 ) -> Result<String> {
+    create_api_key_for(pool, tenant, principal, name, None).await
+}
+
+/// The same, for a key that stops working after `days`.
+pub async fn create_api_key_for(
+    pool: &PgPool,
+    tenant: Uuid,
+    principal: Uuid,
+    name: &str,
+    days: Option<i32>,
+) -> Result<String> {
     let key = ApiKey::generate()?;
     let mut tx = tenant_tx(pool, tenant).await?;
     sqlx::query(
-        "INSERT INTO api_keys (tenant_id, principal_id, name, key_prefix, key_hash)
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO api_keys (tenant_id, principal_id, name, key_prefix, key_hash, expires_at)
+         VALUES ($1, $2, $3, $4, $5, now() + make_interval(days => $6))",
     )
     .bind(tenant)
     .bind(principal)
     .bind(name)
     .bind(&key.prefix)
     .bind(key.hash.as_slice())
+    .bind(days)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

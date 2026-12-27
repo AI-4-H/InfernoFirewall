@@ -361,8 +361,13 @@ impl Pipeline {
                 "the kill-switch guard failed",
             ));
         }
-        let is_tool_call = event.kind() == EventKind::ToolCallProposed;
-        if !is_tool_call && self.config.fail_open_text {
+        // Plain text is what a person or the model wrote. A tool's result is
+        // what an attacker writes in, so it never goes on unchecked.
+        let text = !matches!(
+            event.kind(),
+            EventKind::ToolCallProposed | EventKind::ToolResult
+        );
+        if text && self.config.fail_open_text {
             Verdict::Allow
         } else {
             Verdict::Deny(DenyReason::new(code, message))

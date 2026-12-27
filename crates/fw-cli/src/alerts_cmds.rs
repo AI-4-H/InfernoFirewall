@@ -177,6 +177,7 @@ async fn test(pool: &PgPool, tenant: &str, name: &str) -> Result<()> {
         std::env::var("FW_SMTP_FROM").ok().as_deref(),
         std::env::var("FW_PUBLIC_URL").ok().as_deref(),
         Duration::from_secs(15),
+        crate::approvals_cmds::notify_options(),
     )
     .map_err(|e| anyhow::anyhow!(e))?;
     deliverer

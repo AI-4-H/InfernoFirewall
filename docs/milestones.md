@@ -237,7 +237,8 @@ same call** and the gateway lets it through once.
 - **Notifications.** `fw notifiers add --kind webhook|slack|email`. The destination is read from an
   environment variable or stdin and stored encrypted under `FW_MASTER_KEY`. The message shows the tool,
   the exact arguments, why it was held, who asked, the expiry and the approval ID. Webhooks are signed
-  (`X-FW-Signature: sha256=<HMAC-SHA256 of the body>`) and carry `X-FW-Delivery`; Slack is an incoming
+  (`X-FW-Signature: sha256=<HMAC-SHA256 of the body>`, and `X-FW-Signature-V2` over
+  `<X-FW-Timestamp>.<body>`, so that a receiver can refuse old ones) and carry `X-FW-Delivery`; Slack is an incoming
   webhook; email goes through `FW_SMTP_URL` / `FW_SMTP_FROM` (use `smtps://`; `smtp://` is unencrypted).
   Notices come from a database outbox written in the same transaction as the approval and are retried
   with back-off (30 s doubling to 15 min, `FW_NOTIFY_MAX_ATTEMPTS` tries) by any node.
@@ -288,13 +289,14 @@ public key) next to the log.
   drops the record and counts it (`fw_audit_records_dropped_total`). If a message is refused as a
   whole after its calls were committed, the records are flipped to refused (`message_refused`) and a
   `tool_call_withdrawn` record is appended.
-- **`fw audit verify --tenant T [--node N] [--from --to] [--public-key HEX]`** recomputes the chain
+- **`fw audit verify --tenant T [--node N] [--from --to] [--public-key HEX] [--anchor FILE]`** recomputes the chain
   and checks every checkpoint. It reports edited records, a recomputed hash, deleted records (a gap),
   forged records, a bad or unexpected signature, a checkpoint that disagrees with the chain, and a
   tail cut off behind a checkpoint. It exits 1 on any problem, so it can run in cron or CI. Without
   `--public-key` each checkpoint is checked against the key stored beside it, which catches edits but
   not a full re-signing by someone with the database: pin the key (kept somewhere the database operator
-  cannot edit) to catch that too.
+  cannot edit) to catch that too. With `--anchor` it also compares each chain with where it ended at the last
+  check, which catches a chain cut back to an older checkpoint, or removed.
 - **`fw audit keygen`** makes the signing seed (`FW_AUDIT_SIGNING_KEY`, 64 hex characters) and prints
   the public key. Without a key the gateway still chains the log but writes no checkpoints, and
   `verify` says so.
@@ -322,7 +324,8 @@ public key) next to the log.
   providers. Streamed decisions hang under their request too, which stays open until the stream ends.
   See [`install.md`](install.md#traces-opentelemetry).
 - **Event export.** `FW_EXPORT_WEBHOOK_URL` (HTTPS only, unless `FW_EXPORT_ALLOW_HTTP=true`; redirects
-  are not followed) receives batches as JSON with `X-FW-Signature: sha256=<HMAC>` when
+  are not followed) receives batches as JSON with `X-FW-Signature: sha256=<HMAC>` (and
+  `X-FW-Signature-V2` over `<X-FW-Timestamp>.<body>`) when
   `FW_EXPORT_WEBHOOK_SECRET` is set. `FW_EXPORT_SYSLOG=tcp://host:514` (or `udp://`) sends RFC 5424
   messages. Each sink has a cursor per (tenant, node); a cursor moves only after the sink
   acknowledges (any 2xx for the webhook), so delivery is **at least once** and a receiver should

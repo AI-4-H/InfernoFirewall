@@ -160,7 +160,7 @@ async fn check_inbound(
     }
     let mut remember = checked == Checked::Yes;
     if decision.unscored.is_some() {
-        if st.goes_on_unscored(who, offers_tools(&req.raw)).await {
+        if st.goes_on_unscored(who, &ev, offers_tools(&req.raw)).await {
             // The session keeps the worst scores from here on, so scoring
             // the text later could not change what it may do.
             handle.facts.scores = decision.session.scores;
@@ -619,6 +619,60 @@ pub async fn chat_completions(
     Ok(response)
 }
 
+/// The longest message of a provider error that is passed on.
+const MAX_ERROR_MESSAGE: usize = 2000;
+
+/// What a provider says went wrong, in the shape of an OpenAI error: its
+/// message, type, code and parameter, and nothing else that was in the body.
+/// An agent may show the message to its model or its user, so links go as they
+/// do in a reply, and a message with an attack or a secret in it is withheld.
+async fn provider_error(st: &AppState, who: &AuthInfo, links: &LinkPolicy, body: &Value) -> Value {
+    let e = match &body["error"] {
+        Value::Null => body,
+        e => e,
+    };
+    let said = [e, &e["message"], &e["detail"]]
+        .into_iter()
+        .find_map(Value::as_str)
+        .unwrap_or("The model provider refused the request.");
+    let said: String = said
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .take(MAX_ERROR_MESSAGE)
+        .collect();
+    let bad = st
+        .detector
+        .scan_text(who.tenant, &said)
+        .await
+        .into_iter()
+        .find(|f| f.category != fw_detect::patterns::Category::Pii);
+    let message = match bad {
+        None => strip_links(&said, links).text,
+        Some(f) => {
+            tracing::warn!(rule = %f.rule, "a provider's error message was withheld");
+            "The model provider refused the request. The firewall withheld its message.".into()
+        }
+    };
+    // Names and paths such as `invalid_request_error` or `messages[0].content`.
+    let word = |k: &str| match &e[k] {
+        Value::Number(n) => Value::Number(n.clone()),
+        Value::String(s)
+            if s.len() <= 100
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-.[]".contains(&b)) =>
+        {
+            Value::String(s.clone())
+        }
+        _ => Value::Null,
+    };
+    let kind = match word("type") {
+        Value::Null => "upstream_error".into(),
+        k => k,
+    };
+    serde_json::json!({
+        "message": message, "type": kind, "code": word("code"), "param": word("param") })
+}
+
 /// Characters of model output in a completion (text and tool arguments).
 fn response_chars(v: &Value) -> usize {
     let mut n = 0;
@@ -632,7 +686,7 @@ fn response_chars(v: &Value) -> usize {
     n
 }
 
-/// Non-streaming path (and upstream error bodies, which pass through).
+/// Non-streaming path, and upstream errors.
 #[allow(clippy::too_many_arguments)]
 async fn buffered_response(
     st: &AppState,
@@ -647,7 +701,7 @@ async fn buffered_response(
 ) -> Result<Response, ApiError> {
     let status =
         StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    let content_type = upstream.headers().get(header::CONTENT_TYPE).cloned();
+    let mut content_type = upstream.headers().get(header::CONTENT_TYPE).cloned();
     let bytes = st.upstream.read_body(upstream).await.map_err(|e| {
         tracing::warn!(error = %e, "the provider's reply could not be read");
         ApiError::upstream_unavailable(match e {
@@ -675,8 +729,10 @@ async fn buffered_response(
         links_removed = removed;
         out
     } else {
-        // Provider errors carry no model output; pass them through untouched.
-        bytes
+        let v = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        let e = provider_error(st, who, &handle.link_policy(), &v).await;
+        content_type = None;
+        Bytes::from(serde_json::json!({ "error": e }).to_string())
     };
     if out.is_empty() {
         out = Bytes::from_static(b"{}");
@@ -816,6 +872,10 @@ async fn inspect_completion(
         None => {
             // What was judged is the parsed value, so that is what goes out.
             let mut changed = parsed.untyped_args;
+            if value.get("error").is_some_and(|e| !e.is_null()) {
+                value["error"] = provider_error(st, who, &handle.link_policy(), &value).await;
+                changed = true;
+            }
             if !outcome.rewrites.is_empty() {
                 // Redacted: the model's calls go out with the rewritten arguments.
                 tracing::info!(session = %meta.session, calls = outcome.rewrites.len(), "tool call arguments redacted");
@@ -1583,7 +1643,7 @@ fn stream_response(
                 failed = Some(REPLY_TOO_LARGE);
                 break;
             }
-            for frame in frames {
+            for mut frame in frames {
                 if too_large(frame.raw.len(), &filter, waiting) {
                     failed = Some(REPLY_TOO_LARGE);
                     break 'read;
@@ -1601,6 +1661,17 @@ fn stream_response(
                         }
                         if strip_usage && v["choices"].as_array().is_some_and(Vec::is_empty) {
                             continue;
+                        }
+                    }
+                }
+                // An error in the middle of a stream, or next to its text.
+                if frame.data.contains("error") || frame.data.contains('\\') {
+                    if let Ok(mut v) = serde_json::from_str::<Value>(&frame.data) {
+                        if v.get("error").is_some_and(|e| !e.is_null()) {
+                            v["error"] = provider_error(&st, &who, &handle.link_policy(), &v).await;
+                            frame.data = v.to_string();
+                            frame.raw = format!("data: {v}\n\n");
+                            frame.plain = true;
                         }
                     }
                 }

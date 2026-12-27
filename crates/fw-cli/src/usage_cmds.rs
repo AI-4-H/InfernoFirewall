@@ -183,10 +183,13 @@ fn query(window: &str, group_by: &str, filters: &[String], limit: i64) -> Result
 fn csv_field(v: &Value) -> String {
     let s = match v {
         Value::Null => String::new(),
+        // A spreadsheet runs text that begins like this as a formula. The
+        // apostrophe keeps it text, as in the console's download.
+        Value::String(s) if s.starts_with(['=', '+', '-', '@', '\t', '\r']) => format!("'{s}"),
         Value::String(s) => s.clone(),
         other => other.to_string(),
     };
-    if s.contains([',', '"', '\n']) {
+    if s.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
         s
@@ -457,5 +460,8 @@ mod tests {
         assert_eq!(q.filters[0], (Dim::Tag("env".into()), "prod".into()));
         assert!(query("1h", "model", &["oops".into()], 10).is_err());
         assert_eq!(csv_field(&json!("a,\"b\"")), "\"a,\"\"b\"\"\"");
+        assert_eq!(csv_field(&json!("=1+1")), "'=1+1");
+        assert_eq!(csv_field(&json!("@SUM(A1,2)")), "\"'@SUM(A1,2)\"");
+        assert_eq!(csv_field(&json!(-0.5)), "-0.5");
     }
 }

@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::Result;
 
-const KEY_PREFIX: &str = "fwk_";
+pub const KEY_PREFIX: &str = "fwk_";
 
 /// A freshly generated API key. The secret is shown once and never stored.
 pub struct ApiKey {
@@ -47,6 +47,23 @@ pub struct AuthInfo {
     /// by the client middleware under the tenant's `ip_mode`. Decision records
     /// carry it as well as usage rows.
     pub client: Option<std::net::IpAddr>,
+}
+
+tokio::task_local! {
+    static CLIENT: Option<std::net::IpAddr>;
+}
+
+/// Run `f` knowing which address the request it serves came from.
+pub async fn with_client<F: std::future::Future>(
+    from: Option<std::net::IpAddr>,
+    f: F,
+) -> F::Output {
+    CLIENT.scope(from, f).await
+}
+
+/// The address the request being served came from, inside [`with_client`].
+pub fn client() -> Option<std::net::IpAddr> {
+    CLIENT.try_with(|c| *c).ok().flatten()
 }
 
 /// Look up a presented bearer secret. Returns `None` for unknown or revoked

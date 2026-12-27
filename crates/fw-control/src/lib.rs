@@ -220,6 +220,14 @@ async fn deny(
     decide(state, headers, path, body, false).await
 }
 
+fn closed(state: &str) -> ControlError {
+    ControlError::new(
+        StatusCode::CONFLICT,
+        "not_pending",
+        format!("the approval is {state} and can no longer be decided"),
+    )
+}
+
 async fn decide(
     State(st): State<ControlState>,
     headers: HeaderMap,
@@ -247,6 +255,9 @@ async fn decide(
         // Same answer as for a request that does not exist.
         return Err(ControlError::not_found());
     }
+    if a.state != "pending" {
+        return Err(closed(&a.state));
+    }
     let note = body.and_then(|Json(b)| b.note);
     // On the chain before it counts: if the record cannot be committed, the
     // decision is not made.
@@ -260,6 +271,7 @@ async fn decide(
         "approver": who.info.name,
         "note": note.as_deref().map(|n| n.chars().take(500).collect::<String>()),
     });
+    let mut undone = r.clone();
     st.audit.append_sync(vec![r]).await.map_err(|e| {
         tracing::error!(error = %e, "approval audit record failed");
         ControlError::new(
@@ -272,7 +284,25 @@ async fn decide(
         name: who.info.name.clone(),
         id: Some(who.principal.0),
     };
-    match approvals::decide(&st.pool, who.tenant.0, id, approve, &by, note.as_deref()).await {
+    let decided =
+        approvals::decide(&st.pool, who.tenant.0, id, approve, &by, note.as_deref()).await;
+    if let Err(e) = &decided {
+        // It expired, or someone else decided it, since it was read above. The
+        // log must not go on saying that this decision was made.
+        undone.id = Uuid::new_v4();
+        undone.event_kind = "approval_not_decided".into();
+        undone.verdict = "deny".into();
+        undone.facts["why"] = json!(match e {
+            DecideError::NotFound => "not_found",
+            DecideError::SelfApproval => "self_approval",
+            DecideError::Closed(state) => state,
+            DecideError::Store(_) => "store_error",
+        });
+        if let Err(e) = st.audit.append_sync(vec![undone]).await {
+            tracing::error!(error = %e, approval = %id, "the record that a decision was not made failed");
+        }
+    }
+    match decided {
         Ok(a) => {
             tracing::info!(approval = %a.id, tool = %a.tool_name, approver = %by.name, approved = approve, "approval decided");
             Ok(Json(json!({"approval": view(&a, false)})).into_response())
@@ -283,11 +313,7 @@ async fn decide(
             "self_approval",
             "you cannot decide a request you made yourself",
         )),
-        Err(DecideError::Closed(state)) => Err(ControlError::new(
-            StatusCode::CONFLICT,
-            "not_pending",
-            format!("the approval is {state} and can no longer be decided"),
-        )),
+        Err(DecideError::Closed(state)) => Err(closed(&state)),
         Err(DecideError::Store(e)) => {
             tracing::error!(error = %e, "approval decision failed");
             Err(ControlError::unavailable())

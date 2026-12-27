@@ -24,19 +24,25 @@ pub(crate) struct ExplainBody {
     grants: String,
 }
 
-pub(crate) async fn explain(
-    State(st): State<ConsoleState>,
-    headers: HeaderMap,
-    Json(b): Json<ExplainBody>,
-) -> ApiResult {
-    require(&st, &headers, ConsoleRole::View).await?;
-    if b.grants.len() > 200 * 1024 {
+/// Policy text a caller sends is parsed, which takes longer the longer it is.
+fn bounded(grants: &str) -> Result<(), fw_control::ControlError> {
+    if grants.len() > 200 * 1024 {
         return Err(err(
             StatusCode::PAYLOAD_TOO_LARGE,
             "too_large",
             "policy text is limited to 200 KB",
         ));
     }
+    Ok(())
+}
+
+pub(crate) async fn explain(
+    State(st): State<ConsoleState>,
+    headers: HeaderMap,
+    Json(b): Json<ExplainBody>,
+) -> ApiResult {
+    require(&st, &headers, ConsoleRole::View).await?;
+    bounded(&b.grants)?;
     let grants = explain_text(&b.grants).map_err(|e| {
         err(
             StatusCode::BAD_REQUEST,
@@ -211,18 +217,12 @@ pub(crate) async fn simulate(
     if action_kind(&b.request.action).is_none() {
         return Err(err(StatusCode::BAD_REQUEST, "bad_action", "unknown action"));
     }
+    bounded(b.grants.as_deref().unwrap_or_default())?;
     let active = fw_store::policy::load_active(&st.pool, t)
         .await
         .map_err(unavailable)?;
-    let now = match &active {
-        Some(a) => match Engine::from_source(&a.source) {
-            Ok(e) => decide(&e, &a.source.policies, &b.request),
-            Err(_) => json!({"outcome": "deny", "why": "The active policy could not be loaded."}),
-        },
-        None => json!({"outcome": "deny", "why": "No policy is active: everything is refused."}),
-    };
     let draft = match &b.grants {
-        None => Value::Null,
+        None => None,
         Some(grants) => {
             let tier = active
                 .as_ref()
@@ -235,13 +235,32 @@ pub(crate) async fn simulate(
                 fw_store::console::assemble(&st.pool, t, &name, grants, tier, vec![])
                     .await
                     .map_err(unavailable)?;
-            match Engine::from_source(&src) {
-                Ok(e) => decide(&e, &src.policies, &b.request),
-                Err(e) => {
-                    json!({"outcome": "invalid", "why": format!("The draft does not build: {e}")})
-                }
-            }
+            Some(src)
         }
     };
+    // Building an engine is work, not waiting: off the threads that serve the
+    // agents' requests.
+    let (now, draft) = tokio::task::spawn_blocking(move || {
+        let now = match &active {
+            Some(a) => match Engine::from_source(&a.source) {
+                Ok(e) => decide(&e, &a.source.policies, &b.request),
+                Err(_) => {
+                    json!({"outcome": "deny", "why": "The active policy could not be loaded."})
+                }
+            },
+            None => {
+                json!({"outcome": "deny", "why": "No policy is active: everything is refused."})
+            }
+        };
+        let draft = draft.map_or(Value::Null, |src| match Engine::from_source(&src) {
+            Ok(e) => decide(&e, &src.policies, &b.request),
+            Err(e) => {
+                json!({"outcome": "invalid", "why": format!("The draft does not build: {e}")})
+            }
+        });
+        (now, draft)
+    })
+    .await
+    .map_err(unavailable)?;
     ok(json!({"active": now, "draft": draft}))
 }

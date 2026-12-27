@@ -172,7 +172,14 @@ fn print_full(a: &Approval) {
     println!("requested by: {}", a.requested_by);
     println!("session:      {}", a.session_id);
     println!("why held:     {}", a.reason);
-    println!("arguments:    {}", a.args);
+    println!(
+        "arguments:    {}",
+        if a.args.is_empty() {
+            "(deleted: past the tenant's retention)"
+        } else {
+            &a.args
+        }
+    );
     println!("args hash:    {}", a.args_hash);
     println!("created:      {}", a.created_at);
     println!("expires:      {}", a.expires_at);
@@ -290,6 +297,25 @@ async fn toggle(pool: &PgPool, tenant: &str, name: &str, enabled: bool) -> Resul
     Ok(())
 }
 
+/// The gateway's settings for sending notices, from the same variables.
+pub(crate) fn notify_options() -> fw_notify::Options {
+    fw_notify::Options {
+        deny_private: crate::export_cmds::deny_private(),
+        show_args: std::env::var("FW_NOTIFY_ARGS").map_or(true, |v| {
+            !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no")
+        }),
+    }
+}
+
+/// A notice carries what an agent was about to do, and the URL is a
+/// credential: neither goes over a network in clear text unless allowed.
+fn encrypted(url: String) -> Result<String> {
+    if !url.starts_with("https://") && !crate::export_cmds::allow_http() {
+        bail!("the URL must start with https:// (FW_EXPORT_ALLOW_HTTP=true allows http:// on a trusted network)");
+    }
+    Ok(url)
+}
+
 pub async fn notifier_cmd(pool: &PgPool, cmd: NotifierCommand) -> Result<()> {
     match cmd {
         NotifierCommand::Add {
@@ -304,14 +330,14 @@ pub async fn notifier_cmd(pool: &PgPool, cmd: NotifierCommand) -> Result<()> {
             let t = tenant_id(pool, &tenant).await?;
             let cfg = match kind {
                 Kind::Webhook => NotifierConfig::Webhook {
-                    url: read_secret(url_env.as_deref(), "the webhook URL")?,
+                    url: encrypted(read_secret(url_env.as_deref(), "the webhook URL")?)?,
                     secret: match secret_env {
                         Some(e) => Some(read_secret(Some(&e), "the signing secret")?),
                         None => None,
                     },
                 },
                 Kind::Slack => NotifierConfig::Slack {
-                    url: read_secret(url_env.as_deref(), "the Slack webhook URL")?,
+                    url: encrypted(read_secret(url_env.as_deref(), "the Slack webhook URL")?)?,
                 },
                 Kind::Email => NotifierConfig::Email { to },
             };
@@ -359,6 +385,7 @@ pub async fn notifier_cmd(pool: &PgPool, cmd: NotifierCommand) -> Result<()> {
                 smtp_from.as_deref(),
                 public.as_deref(),
                 Duration::from_secs(10),
+                notify_options(),
             )
             .map_err(anyhow::Error::msg)?;
             d.deliver(&cfg, "test", &fw_notify::sample_approval())
