@@ -1,7 +1,7 @@
 //! Limits on what callers can make the gateway do at once, whoever they are:
 //! requests in progress, how long sending one may take, and guesses at API
-//! keys. Everything here comes before authentication, so it is all an
-//! unauthenticated caller can use.
+//! keys. A caller is known by the headers alone, before a request takes a
+//! place: one without a valid key can only use what is set aside for those.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -17,7 +17,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use fw_store::cache::TtlCache;
 use http_body::{Body as HttpBody, Frame, SizeHint};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 
 use crate::error::ApiError;
 use crate::{client, AppState, Config};
@@ -28,9 +28,38 @@ const WINDOW: Duration = Duration::from_secs(60);
 /// How long a key that worked is remembered as one that does.
 const REMEMBER: Duration = Duration::from_secs(24 * 3600);
 
+/// Requests without a valid key whose body is still to come, at once. Only
+/// signing in to the console needs one; the others are refused when it is there.
+const STRANGERS: usize = 64;
+
+/// The same from one address.
+const STRANGERS_PER_ADDRESS: usize = 8;
+
+/// How long such a body may take.
+const STRANGER_BODY: Duration = Duration::from_secs(10);
+
+/// Keys that have not worked before, looked up at once. The others wait, and
+/// keys in use do not wait for them.
+const NEW_KEYS: usize = 16;
+
+tokio::task_local! {
+    /// The key that the request being served was refused for, and how.
+    static REFUSED: Option<([u8; 32], ApiError)>;
+}
+
+/// How this key was refused, if it was when the request was let in.
+pub fn refused(key: &[u8; 32]) -> Option<ApiError> {
+    REFUSED
+        .try_with(|r| r.as_ref().filter(|(k, _)| k == key).map(|(_, e)| e.clone()))
+        .ok()
+        .flatten()
+}
+
 pub struct Limits {
     /// Requests in progress, their replies included. `None` without a limit.
     slots: Option<Arc<Semaphore>>,
+    strangers: Arc<Strangers>,
+    new_keys: Semaphore,
     /// Wrong keys per address and minute; 0 without a limit.
     wrong_keys: u32,
     by_address: Mutex<HashMap<IpAddr, (Instant, u32)>>,
@@ -45,10 +74,21 @@ impl Limits {
         Self {
             slots: (c.max_concurrent_requests > 0)
                 .then(|| Arc::new(Semaphore::new(c.max_concurrent_requests))),
+            strangers: Arc::default(),
+            new_keys: Semaphore::new(NEW_KEYS),
             wrong_keys: c.max_wrong_keys,
             by_address: Mutex::new(HashMap::new()),
             worked: TtlCache::new(REMEMBER, 100_000),
         }
+    }
+
+    /// Wait for a turn to look this key up, unless it has worked before.
+    pub async fn turn(&self, key: &[u8; 32]) -> Option<SemaphorePermit<'_>> {
+        if self.worked.get(key).is_some() {
+            return None;
+        }
+        // The semaphore is never closed.
+        self.new_keys.acquire().await.ok()
     }
 
     /// Whether this key may be looked up. If not, for how many seconds.
@@ -104,37 +144,115 @@ fn network(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// The requests of callers without a valid key that hold a place, by address.
+#[derive(Default)]
+struct Strangers(Mutex<(usize, HashMap<IpAddr, usize>)>);
+
+/// The place of one of them.
+struct Stranger {
+    all: Arc<Strangers>,
+    from: Option<IpAddr>,
+}
+
+impl Strangers {
+    fn enter(self: &Arc<Self>, from: Option<IpAddr>) -> Option<Stranger> {
+        let from = from.map(network);
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (all, by_address) = &mut *held;
+        if *all >= STRANGERS {
+            return None;
+        }
+        if let Some(from) = from {
+            let n = by_address.entry(from).or_insert(0);
+            if *n >= STRANGERS_PER_ADDRESS {
+                return None;
+            }
+            *n += 1;
+        }
+        *all += 1;
+        Some(Stranger {
+            all: self.clone(),
+            from,
+        })
+    }
+}
+
+impl Drop for Stranger {
+    fn drop(&mut self) {
+        let mut held = self.all.0.lock().unwrap_or_else(|e| e.into_inner());
+        held.0 = held.0.saturating_sub(1);
+        if let Some(from) = self.from {
+            if let Some(n) = held.1.get_mut(&from) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    held.1.remove(&from);
+                }
+            }
+        }
+    }
+}
+
+/// What a request holds until its reply has been sent.
+enum Place {
+    Caller { _slot: OwnedSemaphorePermit },
+    Stranger { _slot: Stranger },
+}
+
+fn no_place() -> Response {
+    let mut r = ApiError::overloaded().into_response();
+    r.headers_mut()
+        .insert("retry-after", http::HeaderValue::from_static("1"));
+    r
+}
+
 /// Middleware around every route: take a place, or answer that there is none,
 /// and give the request's body its time. The place is given back when the reply
 /// has been sent, streamed ones included.
+///
+/// A request keeps its place while its body arrives, so a caller who sends
+/// none could keep all of them. Those without a valid key have places of their
+/// own, and what they hold is not missing to anybody else.
 pub async fn layer(State(st): State<AppState>, req: Request, next: Next) -> Response {
     // A load balancer asks these to learn whether the gateway is alive.
     if matches!(req.uri().path(), "/healthz" | "/readyz") {
         return next.run(req).await;
     }
-    let slot = match &st.limits.slots {
-        None => None,
-        Some(s) => match s.clone().try_acquire_owned() {
-            Ok(p) => Some(p),
-            Err(_) => {
-                tracing::warn!("FW_MAX_CONCURRENT_REQUESTS reached; request refused");
-                let mut r = ApiError::overloaded().into_response();
-                r.headers_mut()
-                    .insert("retry-after", http::HeaderValue::from_static("1"));
-                return r;
-            }
-        },
-    };
     let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
     let from = client::resolve(peer, req.headers(), &st.config.trusted_proxies);
-    let limit = st.config.request_body_timeout;
+    let mut limit = st.config.request_body_timeout;
+    let mut refusal = None;
+    let mut place = None;
+    if let Some(slots) = &st.limits.slots {
+        let known = fw_store::auth::with_client(from, st.authenticate(req.headers())).await;
+        let stranger = known.is_err();
+        refusal = crate::auth_secret(req.headers())
+            .map(fw_store::auth::hash_key)
+            .zip(known.err());
+        place = Some(if stranger && !req.body().is_end_stream() {
+            if limit.is_zero() || limit > STRANGER_BODY {
+                limit = STRANGER_BODY;
+            }
+            let Some(slot) = st.limits.strangers.enter(from) else {
+                tracing::debug!(?from, "too many requests without a valid key; refused");
+                return no_place();
+            };
+            Place::Stranger { _slot: slot }
+        } else {
+            let Ok(slot) = slots.clone().try_acquire_owned() else {
+                tracing::warn!("FW_MAX_CONCURRENT_REQUESTS reached; request refused");
+                return no_place();
+            };
+            Place::Caller { _slot: slot }
+        });
+    }
     let req = req.map(|b| Body::new(Timed::new(b, limit)));
-    let resp = fw_store::auth::with_client(from, next.run(req)).await;
-    match slot {
-        Some(p) => resp.map(|b| Body::new(Held { body: b, _slot: p })),
+    let served = REFUSED.scope(refusal, next.run(req));
+    let resp = fw_store::auth::with_client(from, served).await;
+    match place {
+        Some(p) => resp.map(|b| Body::new(Held { body: b, _place: p })),
         None => resp,
     }
 }
@@ -188,7 +306,7 @@ impl HttpBody for Timed {
 /// A reply that keeps its request's place until it is sent or given up.
 struct Held {
     body: Body,
-    _slot: OwnedSemaphorePermit,
+    _place: Place,
 }
 
 impl HttpBody for Held {
@@ -260,6 +378,25 @@ mod tests {
         assert!(l
             .may_try(&[2; 32], Some("2001:db8:1:3::1".parse().unwrap()))
             .is_ok());
+    }
+
+    #[test]
+    fn callers_without_a_key_have_few_places_and_give_them_back() {
+        let all = Arc::new(Strangers::default());
+        let ip = |i: usize| Some(IpAddr::from([192, 0, 2, u8::try_from(i).unwrap()]));
+        let mut held: Vec<_> = (0..STRANGERS_PER_ADDRESS)
+            .map(|_| all.enter(ip(1)).unwrap())
+            .collect();
+        assert!(all.enter(ip(1)).is_none(), "one address has its share");
+        for i in STRANGERS_PER_ADDRESS..STRANGERS {
+            held.push(all.enter(ip(100 + i)).unwrap());
+        }
+        assert!(all.enter(ip(2)).is_none(), "all of them have theirs");
+        assert!(all.enter(None).is_none());
+        held.clear();
+        assert!(all.enter(ip(1)).is_some());
+        let now = all.0.lock().unwrap();
+        assert_eq!((now.0, now.1.len()), (0, 0));
     }
 
     #[test]

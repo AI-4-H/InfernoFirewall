@@ -153,7 +153,8 @@ curl -fs https://gw.example.internal:8080/healthz
   will only speak HTTP/2 is refused in the handshake.
 - Handshakes happen before a caller has shown a key, so they are limited: a client has
   `FW_TLS_HANDSHAKE_TIMEOUT_SECS` (default 5) to finish; at most `FW_TLS_MAX_HANDSHAKES` (1024) are in
-  progress per listener, past which new connections wait in the listen backlog; and at most
+  progress per listener, counting those that are done but wait because `FW_MAX_CONNECTIONS` is reached,
+  past which new connections wait in the listen backlog; and at most
   `FW_TLS_MAX_HANDSHAKES_PER_ADDRESS` (32, generous for clients behind one NAT address) from one client
   address, past which a new connection from that address is closed at once. A client that never finishes
   holds up nobody else, and one address cannot take every slot. The proxy instead applies its own pre-auth

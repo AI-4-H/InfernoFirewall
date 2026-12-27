@@ -91,10 +91,14 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// A connection whose handshake is done, waiting to be served, with the slot
+/// it holds until then.
+type Ready = (Stream, SocketAddr, Option<OwnedSemaphorePermit>);
+
 enum Inner {
     Plain(TcpListener),
     Tls {
-        ready: mpsc::Receiver<(Stream, SocketAddr)>,
+        ready: mpsc::Receiver<Ready>,
         _task: AbortOnDrop,
     },
 }
@@ -102,10 +106,11 @@ enum Inner {
 /// A bound listener for `axum::serve`. With TLS, handshakes run in their own
 /// tasks, each within the configured timeout, and only finished connections
 /// are handed on, so one slow or hostile client never holds up the others.
-/// Handshakes in progress are capped in total (past the cap, new connections
-/// wait in the listen backlog) and per client address (past that cap, a new
+/// Handshakes in progress are capped in total, together with the finished
+/// connections that a full server does not take yet (past the cap, new ones
+/// wait in the listen backlog), and per client address (past that cap, a new
 /// connection from the address is closed at once), so one address cannot
-/// take every slot.
+/// take every slot with handshakes it does not finish.
 pub struct Listener {
     inner: Inner,
     local: SocketAddr,
@@ -171,7 +176,7 @@ impl axum::serve::Listener for Listener {
                 }
             },
             Inner::Tls { ready, .. } => match ready.recv().await {
-                Some(conn) => conn,
+                Some((stream, peer, _slot)) => (stream, peer),
                 // The accept task only ends when this listener is dropped.
                 None => std::future::pending().await,
             },
@@ -193,7 +198,15 @@ struct PerAddress {
 struct Ticket {
     state: Arc<PerAddress>,
     ip: IpAddr,
-    _slot: OwnedSemaphorePermit,
+    slot: Option<OwnedSemaphorePermit>,
+}
+
+impl Ticket {
+    /// The handshake is over: gives the address its share back, but not the
+    /// slot.
+    fn finish(mut self) -> Option<OwnedSemaphorePermit> {
+        self.slot.take()
+    }
 }
 
 impl PerAddress {
@@ -219,7 +232,7 @@ impl PerAddress {
         Some(Ticket {
             state: self.clone(),
             ip,
-            _slot: slot,
+            slot: Some(slot),
         })
     }
 }
@@ -239,11 +252,7 @@ impl Drop for Ticket {
     }
 }
 
-async fn accept_loop(
-    tcp: TcpListener,
-    acceptor: Acceptor,
-    ready: mpsc::Sender<(Stream, SocketAddr)>,
-) {
+async fn accept_loop(tcp: TcpListener, acceptor: Acceptor, ready: mpsc::Sender<Ready>) {
     let Handshakes {
         max, per_address, ..
     } = acceptor.limits();
@@ -272,12 +281,14 @@ async fn accept_loop(
         let ready = ready.clone();
         tokio::spawn(async move {
             let handshake = acceptor.accept(conn).await;
-            // The slots are for handshakes in progress: give them back before
-            // waiting to hand the connection on.
-            drop(ticket);
+            // The address's share is for handshakes in progress. The slot is
+            // kept until the server takes the connection: a server that has
+            // all it allows takes none, and they would pile up here.
+            let slot = ticket.finish();
             match handshake {
                 Ok(stream) => {
-                    let _ = ready.send((Stream::Tls(Box::new(stream)), peer)).await;
+                    let conn = (Stream::Tls(Box::new(stream)), peer, slot);
+                    let _ = ready.send(conn).await;
                 }
                 // A scanner, a client that does not trust the certificate, one
                 // that spoke plain HTTP or one that took too long: routine, so

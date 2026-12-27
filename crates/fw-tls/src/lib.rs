@@ -53,7 +53,8 @@ const DEFAULT_RELOAD: Duration = Duration::from_secs(60);
 pub struct Handshakes {
     /// How long a client has to finish (`FW_TLS_HANDSHAKE_TIMEOUT_SECS`, 5).
     pub timeout: Duration,
-    /// In progress at once on one listener (`FW_TLS_MAX_HANDSHAKES`, 1024).
+    /// In progress, or done and waiting for a server that is full, at once on
+    /// one listener (`FW_TLS_MAX_HANDSHAKES`, 1024).
     pub max: usize,
     /// In progress at once from one client address
     /// (`FW_TLS_MAX_HANDSHAKES_PER_ADDRESS`, 32). Generous enough for many

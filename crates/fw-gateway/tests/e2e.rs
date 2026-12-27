@@ -5607,6 +5607,65 @@ async fn guessing_keys_is_slowed_down_and_does_not_lock_out_the_keys_in_use() {
     h.finish().await;
 }
 
+/// A place is kept while the body arrives, so those without a valid key get
+/// none of the places that others need.
+#[tokio::test]
+async fn callers_without_a_key_cannot_take_the_places_of_those_with_one() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let h = harness!(cfg: |c| c.max_concurrent_requests = 2);
+    let gw = serve_with_addresses(router(h.state.clone())).await;
+    // They say that a body follows, and send none of it.
+    let start = |auth: &str| {
+        let head = format!(
+            "POST /v1/chat/completions HTTP/1.1\r\nhost: x\r\n{auth}\
+             content-type: application/json\r\ncontent-length: 2\r\n\r\n"
+        );
+        async move {
+            let mut s = tokio::net::TcpStream::connect(gw).await.unwrap();
+            s.write_all(head.as_bytes()).await.unwrap();
+            s
+        }
+    };
+    let answer = |mut s: tokio::net::TcpStream| async move {
+        let mut got = vec![0; 2000];
+        let n = tokio::time::timeout(Duration::from_secs(5), s.read(&mut got))
+            .await
+            .expect("an answer")
+            .unwrap();
+        String::from_utf8_lossy(&got[..n]).into_owned()
+    };
+    let mut stalled = Vec::new();
+    for i in 0..4 {
+        stalled.push(start("").await);
+        stalled.push(start(&format!("authorization: Bearer fwk_wrong{i}\r\n")).await);
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let ask = || {
+        let r = h
+            .client
+            .get(format!("http://{gw}/v1/models"))
+            .bearer_auth(&h.key);
+        async move { r.send().await.unwrap().status().as_u16() }
+    };
+    assert_eq!(ask().await, 200, "a caller with a key is served");
+    // They have no more places of their own.
+    let more = answer(start("").await).await;
+    assert!(more.starts_with("HTTP/1.1 503"), "{more}");
+    assert!(more.contains("overloaded"), "{more}");
+    // The rest of the body gets each the answer it always got.
+    for (i, mut s) in stalled.into_iter().enumerate() {
+        s.write_all(b"{}").await.unwrap();
+        let got = answer(s).await;
+        assert!(got.starts_with("HTTP/1.1 401"), "{i}: {got}");
+        let why = ["Missing API key", "Invalid API key"][i % 2];
+        assert!(got.contains(why), "{i}: {got}");
+    }
+    let mut s = start("").await;
+    s.write_all(b"{}").await.unwrap();
+    assert!(answer(s).await.starts_with("HTTP/1.1 401"), "free again");
+    h.finish().await;
+}
+
 #[tokio::test]
 async fn a_request_that_never_finishes_arriving_is_given_up() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

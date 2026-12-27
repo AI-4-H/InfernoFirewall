@@ -354,8 +354,8 @@ gateway's `environment` block in `deploy/docker-compose.yml` lists the ones that
 | `FW_SESSION_CARRY_SECS` | `3600` | A session ID the caller has not used before starts with the taint, data classes and scores of the same principal's sessions from this window, so naming a new session does not shed them; `0` starts every session clean. Scores carry over up to 0.89: under the baseline policy a suspicion from an earlier session holds writes and new destinations for approval, and does not block |
 | `FW_MAX_BODY_BYTES` | `8388608` | Request size limit |
 | `FW_MAX_RESPONSE_BYTES` | `16777216` | The most of one provider reply the gateway holds in memory: a whole reply, or for a stream its text and unfinished frames. A larger reply is cut off with an error |
-| `FW_MAX_CONCURRENT_REQUESTS` | `256` | Requests in progress at once, streamed replies included. One more is answered with `503 overloaded` (safe to send again); `0`: no limit |
-| `FW_REQUEST_BODY_TIMEOUT_SECS` | `60` | Time for a request's body to arrive; `0`: no limit |
+| `FW_MAX_CONCURRENT_REQUESTS` | `256` | Requests in progress at once, streamed replies included. One more is answered with `503 overloaded` (safe to send again); `0`: no limit. Requests without a valid key take none of these places while their body arrives: they have 64 of their own, 8 per client address |
+| `FW_REQUEST_BODY_TIMEOUT_SECS` | `60` | Time for a request's body to arrive; `0`: no limit. At most 10 seconds without a valid key, unless `FW_MAX_CONCURRENT_REQUESTS` is `0` |
 | `FW_MAX_CONNECTIONS` | `4096` | Open connections; more wait. One that sends no complete request headers for 150 seconds is closed |
 | `FW_MAX_WRONG_KEYS` | `60` | Wrong API keys per client address and minute. Past it, a key that has not worked before is refused from that address (`429 too_many_wrong_keys`) without being looked up; keys in use go on working. `0`: no limit |
 | `FW_UPSTREAM_HEADER_TIMEOUT_SECS` | `30` | Time for the provider to start answering |
@@ -399,7 +399,7 @@ gateway's `environment` block in `deploy/docker-compose.yml` lists the ones that
 | `FW_METRICS_LISTEN` / `FW_METRICS_TOKEN` | none | Address for the separate `/metrics` listener, and its bearer token. The gateway does not start with a listener and no token, unless `FW_METRICS_ALLOW_OPEN=true` |
 | `FW_TLS_CERT` / `FW_TLS_KEY` | none | PEM certificate (chain) and private key: every listener of the process speaks TLS only. Both or neither; the forward proxy reads the same two. See `docs/install.md`, step 6 |
 | `FW_TLS_RELOAD_SECS` | `60` | How often the certificate files are checked for a renewal (`0`: never; `SIGHUP` always reloads) |
-| `FW_TLS_HANDSHAKE_TIMEOUT_SECS` / `FW_TLS_MAX_HANDSHAKES` / `FW_TLS_MAX_HANDSHAKES_PER_ADDRESS` | `5` / `1024` / `32` | Time to finish a TLS handshake, handshakes in progress per listener, and per client address |
+| `FW_TLS_HANDSHAKE_TIMEOUT_SECS` / `FW_TLS_MAX_HANDSHAKES` / `FW_TLS_MAX_HANDSHAKES_PER_ADDRESS` | `5` / `1024` / `32` | Time to finish a TLS handshake, handshakes in progress per listener (with those done that a full server has yet to take), and per client address |
 | `FW_LOG_FORMAT` | text | `json` for structured logs |
 | `FW_DEBUG_LOG_REQUESTS` | `false` | Log a line for every HTTP request, at debug level |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) | none | OpenTelemetry collector for traces, OTLP over HTTP (`http://collector:4318`); unset means no tracing. The other standard `OTEL_*` variables apply (headers, timeout, service name, resource attributes, sampler); gRPC is not spoken. Same for `fw-proxy` |
