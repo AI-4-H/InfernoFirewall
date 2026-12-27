@@ -1668,6 +1668,7 @@ fn in_markdown(text: &Text, policy: &LinkPolicy, ctx: Ctx, found: &mut Found) {
             if ctx.opener == '<' {
                 judge(Ends::Angle, Escapes::None, Seen::Word);
                 judge(Ends::Angle, Escapes::Markdown, Seen::Word);
+                judge(Ends::Angle, Escapes::Encoded, Seen::Word);
             }
         }
     }
@@ -2969,6 +2970,26 @@ mod tests {
             format!("{first}{second}"),
             "look at this: [a chart](https://evil.test/x)"
         );
+    }
+
+    /// Markdown writes a backslash in a destination as `%5C`, which ends no
+    /// host: the address goes on to the `@`, across the space in brackets.
+    #[test]
+    fn a_cut_after_a_bracket_does_not_hide_an_encoded_backslash() {
+        let p = pol(&["docs.example.com", "example.com"]);
+        let url = r"//docs\\.example.com @evil.test/p";
+        for open in ["[r]: <", "![a](<", "[a](<"] {
+            let whole = strip(&format!("{open}{url}>"), &p);
+            assert!(!whole.text.contains(url), "{open} -> {}", whole.text);
+            for at in [0, 2, 6, 9, 20, 22, 30] {
+                let mut h = LinkHold::new(p.clone());
+                let first = h.push(open) + &h.cut();
+                let second = h.push(&url[..at]) + &h.cut();
+                let third = h.push(&url[at..]) + &h.push(">") + &h.finish();
+                let out = format!("{first}{second}{third}");
+                assert!(!out.contains(url), "{open} cut at {at} -> {out}");
+            }
+        }
     }
 
     /// Text that is hard to judge, for the streaming tests.
