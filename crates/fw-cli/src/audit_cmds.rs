@@ -6,10 +6,12 @@
 //! `verify` exits with status 1 when it finds a problem, so it can sit in a cron
 //! job or a CI step.
 
+use std::path::{Path, PathBuf};
+
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
 use fw_audit::replay::ReplayOptions;
-use fw_audit::verify::VerifyOptions;
+use fw_audit::verify::{Anchor, VerifyOptions};
 use fw_audit::{parse_time, Signer};
 use fw_store::PgPool;
 use uuid::Uuid;
@@ -38,9 +40,41 @@ pub enum AuditCommand {
         /// edits but not a full re-signing by someone who holds the database.
         #[arg(long)]
         public_key: Option<String>,
+        /// A file that remembers where each chain ended. The check compares the
+        /// chains with it, and brings it up to date if they are in order. Keep
+        /// it where nobody who can write to the database can write to it: it
+        /// is what shows that the end of a chain, its checkpoints or a whole
+        /// chain were removed.
+        #[arg(long)]
+        anchor: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
+}
+
+fn read_anchors(path: &Path) -> Result<Vec<Anchor>> {
+    match std::fs::read(path) {
+        Ok(b) => serde_json::from_slice(&b)
+            .with_context(|| format!("{} is not an anchor file", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// Replace the anchors of the chains just checked, and keep the others.
+fn write_anchors(path: &Path, mut anchors: Vec<Anchor>, checked: Vec<Anchor>) -> Result<()> {
+    anchors.retain(|a| {
+        !checked
+            .iter()
+            .any(|c| c.tenant == a.tenant && c.node == a.node)
+    });
+    anchors.extend(checked);
+    // Written whole before it takes the old one's place.
+    let mut new = path.as_os_str().to_owned();
+    new.push(".new");
+    std::fs::write(&new, serde_json::to_vec_pretty(&anchors)?)
+        .and_then(|()| std::fs::rename(&new, path))
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 pub fn keygen() -> Result<()> {
@@ -86,19 +120,29 @@ pub async fn audit_cmd(pool: &PgPool, cmd: AuditCommand) -> Result<()> {
             from,
             to,
             public_key: pk,
+            anchor,
             json,
         } => {
+            let anchors = match &anchor {
+                Some(p) => read_anchors(p)?,
+                None => Vec::new(),
+            };
             let opts = VerifyOptions {
                 tenant: tenant_id(pool, &tenant).await?,
                 node,
                 from_us: time("from", &from)?,
                 to_us: time("to", &to)?,
                 pinned_key: pk.as_deref().map(public_key).transpose()?,
+                anchors: anchors.clone(),
             };
             let pinned = opts.pinned_key.is_some();
             let report = fw_audit::verify::verify(pool, &opts)
                 .await
                 .map_err(|e| anyhow::anyhow!(e))?;
+            if let (Some(p), true) = (&anchor, report.ok()) {
+                let ends: Vec<_> = report.nodes.iter().filter_map(|n| n.end.clone()).collect();
+                write_anchors(p, anchors, ends)?;
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -138,6 +182,13 @@ pub async fn audit_cmd(pool: &PgPool, cmd: AuditCommand) -> Result<()> {
                             " (key not pinned: pass --public-key to detect re-signed history)"
                         }
                     );
+                    match &anchor {
+                        Some(p) => println!("{} is up to date", p.display()),
+                        None => println!(
+                            "note: records removed from the end of a chain, or a whole chain, \
+                             show only against a file kept elsewhere: pass --anchor"
+                        ),
+                    }
                 } else {
                     println!("FAILED: {} problem(s)", report.problems());
                 }
@@ -217,4 +268,33 @@ pub async fn replay_cmd(
         bail!("replay did not reproduce the recorded decisions")
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_anchor_file_keeps_chains_that_were_not_checked() {
+        let dir = std::env::temp_dir().join(format!("fw-anchor-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("anchors.json");
+        assert!(read_anchors(&path).unwrap().is_empty());
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let at = |tenant, node: &str, seq| Anchor {
+            tenant,
+            node: node.into(),
+            seq,
+            hash: "00".into(),
+            checkpoint: None,
+        };
+        write_anchors(&path, Vec::new(), vec![at(a, "n1", 5), at(b, "n1", 7)]).unwrap();
+        let old = read_anchors(&path).unwrap();
+        write_anchors(&path, old, vec![at(a, "n1", 6), at(a, "n2", 1)]).unwrap();
+        let now = read_anchors(&path).unwrap();
+        assert_eq!(now, [at(b, "n1", 7), at(a, "n1", 6), at(a, "n2", 1)]);
+        std::fs::write(&path, "nonsense").unwrap();
+        assert!(read_anchors(&path).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

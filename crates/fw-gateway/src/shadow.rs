@@ -15,6 +15,7 @@
 //! acknowledgement before it turns shadow mode on.
 
 use fw_core::{Decision, Verdict};
+use fw_schema::{Event, EventKind};
 use fw_store::console::Mode;
 use fw_store::AuthInfo;
 use serde_json::{json, Value};
@@ -58,11 +59,13 @@ impl AppState {
     /// Text the classifier could not score: may the request go on? It must
     /// not when tools are in play, because the text becomes history and is
     /// never scored again. Where blocking is not wanted (shadow mode, plain
-    /// text that fails open) or there is no tool to protect, it goes on, and
-    /// the session keeps the worst scores: its later tool calls are judged as
-    /// if the text were hostile.
-    pub(crate) async fn goes_on_unscored(&self, who: &AuthInfo, tools: bool) -> bool {
-        !tools || self.config.fail_open_text || self.enforcement_mode(who).await == Mode::Shadow
+    /// text that fails open; a tool's result is not plain text) or there is no
+    /// tool to protect, it goes on, and the session keeps the worst scores: its
+    /// later tool calls are judged as if the text were hostile.
+    pub(crate) async fn goes_on_unscored(&self, who: &AuthInfo, ev: &Event, tools: bool) -> bool {
+        !tools
+            || self.config.fail_open_text && ev.kind() != EventKind::ToolResult
+            || self.enforcement_mode(who).await == Mode::Shadow
     }
 
     /// If the tenant is in shadow mode and the policy engine refused or held

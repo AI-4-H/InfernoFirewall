@@ -112,7 +112,7 @@ setting where the same author wrote both the mutations and the rules.
 
 Two firewall changes came out of earlier red-team rounds and are in the code: tier 0 now also decodes hex
 and rot13 (the folded, URL, base64, hex and rot13 views are each scanned), and the preprocessing version
-string became `detect-v2` (now `detect-v3`) so replayed decisions can tell old from new behaviour.
+string became `detect-v2` (now `detect-v4`) so replayed decisions can tell old from new behaviour.
 
 **Load** (`load-tier0/load.md`, `load-classifier/load.md`; 15 s per level; sessions per core 1, 8, 32):
 

@@ -2689,3 +2689,113 @@ async fn instructions_quarantine_and_habits_can_be_seen_and_ended() {
     assert_eq!(left["habits"], json!([]));
     h.db.cleanup().await;
 }
+
+#[tokio::test]
+async fn a_key_can_be_issued_for_a_time_and_stops_after_it() {
+    let h = h!();
+    let api = "/console/api/users";
+    let (_, u) = h
+        .post(
+            &h.admin,
+            api,
+            json!({"name": "temp", "kind": "user", "teams": ["console-viewers"]}),
+        )
+        .await;
+    let path = format!("{api}/{}/keys", u["id"].as_str().unwrap());
+    for days in [0, 3651] {
+        let (s, v) = h
+            .post(&h.admin, &path, json!({"name": "k", "expires_days": days}))
+            .await;
+        assert_eq!((s, v["error"]["code"].as_str()), (400, Some("bad_expiry")));
+    }
+    let (s, k) = h
+        .post(&h.admin, &path, json!({"name": "k", "expires_days": 7}))
+        .await;
+    assert_eq!(s, 200, "{k}");
+    let secret = k["secret"].as_str().unwrap();
+    assert_eq!(h.get(secret, "/console/api/me").await.0, 200);
+    sqlx::query("UPDATE api_keys SET expires_at = now() WHERE id = $1::uuid")
+        .bind(k["id"].as_str().unwrap())
+        .execute(&h.db.owner)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(h.get(secret, "/console/api/me").await.0, 401);
+    let (_, list) = h.get(&h.admin, api).await;
+    let shown = list["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|u| u["keys"].as_array().unwrap())
+        .find(|x| x["id"] == k["id"])
+        .unwrap();
+    assert_eq!(shown["expired"], true);
+    h.finish().await;
+}
+
+/// Connections without a key do not use up the viewers' places.
+#[tokio::test]
+async fn silent_connections_do_not_keep_viewers_out_of_the_live_feed() {
+    let h = h!();
+    let url = h.gw.replace("http://", "ws://") + "/console/api/live";
+    let mut silent = Vec::new();
+    for _ in 0..210 {
+        silent.push(tokio_tungstenite::connect_async(&url).await.unwrap());
+    }
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    ws.send(json!({"auth": h.viewer}).to_string().into())
+        .await
+        .unwrap();
+    let first = ws.next().await.unwrap().unwrap().into_text().unwrap();
+    assert!(first.contains("ready"), "{first}");
+    h.finish().await;
+}
+
+/// A sink's URL can carry a token, so whoever may not change the sink sees
+/// only where it leads, and so does the log.
+#[tokio::test]
+async fn an_export_address_is_shown_whole_only_to_those_who_can_change_it() {
+    let h = h!();
+    let api = "/console/api/exports";
+    let url = "https://hooks.example.com/in/s3cret-token?k=s3cret-query";
+    let sink = json!({"name": "hook", "kind": "webhook", "config": {"url": url}});
+    let (s, v) = h.post(&h.admin, api, sink.clone()).await;
+    assert_eq!(s, 200, "{v}");
+    let (_, v) = h.get(&h.admin, api).await;
+    assert_eq!(v["sinks"][0]["config"]["url"], url);
+    let (s, v) = h.get(&h.viewer, api).await;
+    assert_eq!(s, 200);
+    assert!(!v.to_string().contains("s3cret"), "{v}");
+    assert!(v.to_string().contains("hooks.example.com"), "{v}");
+    let (s, v) = h
+        .put(
+            &h.admin,
+            &format!("{api}/hook"),
+            json!({"name": "hook", "config": {"url": format!("{url}-2")}}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let logged: Vec<Value> =
+        sqlx::query_scalar("SELECT facts FROM decisions WHERE event_kind = 'console_action'")
+            .fetch_all(&h.db.owner)
+            .await
+            .unwrap();
+    let logged = serde_json::to_string(&logged).unwrap();
+    assert!(logged.contains("export.update"), "{logged}");
+    assert!(!logged.contains("s3cret"), "{logged}");
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn a_draft_policy_to_simulate_has_a_size_limit() {
+    let h = h!();
+    let (s, v) = h
+        .post(
+            &h.viewer,
+            "/console/api/policies/simulate",
+            json!({"grants": " ".repeat(201 * 1024), "request": {"action": "invoke_tool"}}),
+        )
+        .await;
+    assert_eq!((s, v["error"]["code"].as_str()), (413, Some("too_large")));
+    h.finish().await;
+}

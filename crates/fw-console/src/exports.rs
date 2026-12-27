@@ -23,8 +23,20 @@ fn not_found() -> fw_control::ControlError {
     err(StatusCode::NOT_FOUND, "not_found", "no such sink")
 }
 
+/// A sink's settings with its URLs cut down to where they lead: a path or a
+/// query can carry a token. For who may look but not change, and for the log.
+fn masked(config: &Value) -> Value {
+    match config {
+        Value::String(s) if s.contains("://") => json!(fw_store::netguard::shown(s)),
+        Value::Array(a) => a.iter().map(masked).collect(),
+        Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), masked(v))).collect(),
+        other => other.clone(),
+    }
+}
+
 pub(crate) async fn list(State(st): State<ConsoleState>, headers: HeaderMap) -> ApiResult {
     let who = require(&st, &headers, ConsoleRole::View).await?;
+    let (_, manages, _, _) = crate::roles(&st, &who).await;
     let t = who.tenant.0;
     let rows = exports::list(&st.pool, t).await.map_err(unavailable)?;
     let mut out = Vec::with_capacity(rows.len());
@@ -36,6 +48,9 @@ pub(crate) async fn list(State(st): State<ConsoleState>, headers: HeaderMap) -> 
             .map(|k| k.needs_credential())
             .unwrap_or(false);
         let mut v = serde_json::to_value(&s).unwrap_or(Value::Null);
+        if !manages {
+            v["config"] = masked(&s.config);
+        }
         v["lag"] = json!(status.iter().map(|c| c.lag).sum::<i64>());
         v["delivered"] = json!(status.iter().map(|c| c.delivered).sum::<i64>());
         v["last_success_at"] = json!(status.iter().filter_map(|c| c.last_success_at).max());
@@ -168,8 +183,10 @@ pub(crate) async fn update(
     let moved = spec.config != cur.config;
     record(&st, &who, "console_action", "console", json!({
         "action": "export.update", "sink": name,
-        "before": {"config": cur.config, "filter": cur.filter, "format": cur.format, "enabled": cur.enabled},
-        "after": {"config": spec.config, "filter": spec.filter, "format": spec.format, "enabled": spec.enabled},
+        "before": {"config": masked(&cur.config), "filter": cur.filter, "format": cur.format, "enabled": cur.enabled},
+        "after": {"config": masked(&spec.config), "filter": spec.filter, "format": spec.format, "enabled": spec.enabled},
+        // The shown settings can be the same when only a hidden part changed.
+        "config_changed": moved,
         "credential_cleared": moved && cur.has_credential,
     }))
     .await?;
@@ -196,7 +213,7 @@ pub(crate) async fn remove(
         "console_action",
         "console",
         json!({
-            "action": "export.remove", "sink": name, "kind": cur.kind, "config": cur.config,
+            "action": "export.remove", "sink": name, "kind": cur.kind, "config": masked(&cur.config),
         }),
     )
     .await?;

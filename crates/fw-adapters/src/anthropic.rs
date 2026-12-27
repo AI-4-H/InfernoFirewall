@@ -597,6 +597,7 @@ mod tests {
             raw: String::new(),
             data: d.into(),
             is_comment: false,
+            plain: true,
         };
         let mut t = StreamTranslator::new("fast").with_usage(true);
         let start = t.frame(&frame(

@@ -318,13 +318,21 @@ pub(crate) async fn send_webhook(
         .header("x-fw-first-seq", first.to_string())
         .header("x-fw-last-seq", last.to_string());
     if let Some(secret) = &w.secret {
-        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(secret.as_bytes())
-            .map_err(|_| "invalid webhook secret".to_string())?;
-        mac.update(&body);
-        req = req.header(
-            "x-fw-signature",
-            format!("sha256={}", hex::encode(mac.finalize().into_bytes())),
-        );
+        let sign = |parts: &[&[u8]]| {
+            let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(secret.as_bytes())
+                .map_err(|_| "invalid webhook secret".to_string())?;
+            parts.iter().for_each(|p| mac.update(p));
+            let tag = hex::encode(mac.finalize().into_bytes());
+            Ok::<_, String>(format!("sha256={tag}"))
+        };
+        // The second one covers the time, so a receiver can refuse a delivery
+        // that somebody recorded and sent again.
+        let at = (crate::now_micros() / 1_000_000).to_string();
+        let timed = sign(&[at.as_bytes(), b".", &body])?;
+        req = req
+            .header("x-fw-signature", sign(&[&body])?)
+            .header("x-fw-timestamp", at)
+            .header("x-fw-signature-v2", timed);
     }
     // The URL can carry a token, so errors never include it.
     let resp = req

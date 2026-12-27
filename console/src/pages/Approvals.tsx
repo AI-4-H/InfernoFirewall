@@ -37,7 +37,7 @@ export function Approvals({ me }: { me: Me }) {
             <a href={`#/session/${encodeURIComponent(a.session_id)}`}>session</a></div>
           <p>{a.reason}</p>
           <h3>Exact arguments</h3>
-          <Json value={safeParse(a.args)} />
+          {a.args ? <Json value={safeParse(a.args)} /> : <p className="muted">Deleted: this approval is older than your organization keeps text.</p>}
           <dl className="kv">
             <dt>Expires</dt><dd><Time iso={a.expires_at} /></dd>
             {a.decider && <><dt>Decided by</dt><dd>{a.decider}{a.decision_note ? ` — “${a.decision_note}”` : ""}</dd></>}

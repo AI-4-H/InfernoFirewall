@@ -2,8 +2,8 @@
 
 Date: 2026-11-11. Tree reviewed: `main` at `afd668f`. File and line numbers are of that tree.
 
-Status of every finding checked against the code on 2026-12-26 by reading it; a finding with no note under it
-is open as written.
+Status of every finding checked against the code on 2026-12-26 by reading it, and brought up to date on
+2026-12-27 after a round of fixes, each with a test unless the note says otherwise.
 
 ## Summary
 
@@ -12,8 +12,15 @@ No unauthenticated bypass, no cross-tenant data access and no leaked credential 
 | Severity | Count | Status |
 |---|---|---|
 | High | 3 | Fixed |
-| Medium | 15 | Fixed: M4, M5, M6, M8, M10. Mostly fixed: M1, M12, M14. Open: M2, M3 (a setting), M7, M9, M11, M13, M15 |
-| Low | 17 | 6 fixed, 2 partly, 9 open; see the list |
+| Medium | 15 | 14 fixed, some with a small remainder that is named under the finding. M3 is a setting you choose |
+| Low | 17 | 15 fixed, 2 partly; see the list |
+
+**What is still open**, in one place: private addresses are allowed for model providers unless you set
+`FW_UPSTREAM_DENY_PRIVATE` (M3); bytes of pictures, sound and PDFs are not read (M9); an instruction cut in the
+middle of a word across two parts of one message is not put together (M13); the audit log needs a file kept
+elsewhere to show that its end was cut off (M15); an optional argument that is missing is not reported to
+policy, and paths are compared as text; and a session ID that somebody else already uses is refused. The gaps
+that come from the design are in [`docs/threat-model.md`](docs/threat-model.md#remaining-gaps-not-fixed-read-these).
 
 ## How the review was done
 
@@ -50,10 +57,11 @@ No unauthenticated bypass, no cross-tenant data access and no leaked credential 
 ### Outbound requests to internal addresses (SSRF)
 
 - **M1. Export sinks do not check the address a hostname resolves to.** The sink HTTP client is a plain client; only the upstream model client has the guarded resolver. A console admin can point a webhook, OpenSearch, Splunk, OTLP or S3 sink at a name that resolves to a metadata or private address, and the sink test endpoint returns the error text. `crates/fw-audit/src/sinks/dest.rs:153`, `:309`, `:771`.
-  - **Mostly fixed.** Every sink resolves its host and checks the address before each delivery, and follows `FW_UPSTREAM_DENY_PRIVATE`. Left over: for sinks that speak HTTP the client looks the name up again when it connects, so a DNS server that changes its answer in between can still get past the check.
+  - **Fixed 2026-12-27.** Every sink checks the address before each delivery and follows `FW_UPSTREAM_DENY_PRIVATE`, and the HTTP client also checks it when it connects, so a changed DNS answer does not help. Left over: a Kafka cluster names its other brokers itself, and those are not checked.
 - **M2. S3 sink `bucket` and `region` go into the URL unvalidated**, which sidesteps the literal-address check (reasoned from the code). `crates/fw-audit/src/sinks/s3.rs:85`.
+  - **Fixed 2026-12-27.** Both take only the characters such names have.
 - **M3. Private addresses are allowed for model providers by default** (`FW_UPSTREAM_DENY_PRIVATE` is off) and a console admin can create providers. Non-2xx upstream bodies are returned to the caller, which makes this a readable primitive. `docs/threat-model.md:48` still says the catalog API does not exist. `crates/fw-gateway/src/config.rs:169`, `crates/fw-console/src/catalog.rs:109`.
-  - **Open, a setting.** The default is meant: a self-hosted model is on a private address. The threat model now says so. Until 2026-12-26 the Compose file did not pass `FW_UPSTREAM_DENY_PRIVATE` from `.env` to the gateway, so setting it there did nothing; now it works.
+  - **Open, a setting.** The default is meant: a self-hosted model is on a private address. The threat model now says so. Until 2026-12-26 the Compose file did not pass `FW_UPSTREAM_DENY_PRIVATE` from `.env` to the gateway, so setting it there did nothing; now it works. Since 2026-12-27 only the message, type, code and parameter of a provider's error reach the caller, not its whole body.
 - **M4. The MCP client has no connect-time address check, and MCP credentials are not bound to the server URL.** Changing a server's URL sends the stored credential to the new host; provider credentials do not have this problem. `crates/fw-mcp/src/client.rs:90`, `crates/fw-store/src/secrets.rs:126`.
   - **Fixed 2026-12-24.** The MCP client checks a literal address when it is built and every resolved address when it connects, and follows `FW_UPSTREAM_DENY_PRIVATE`, which the README already claimed. A new URL removes the stored credential, and the ciphertext is bound to the URL. Left over: a credential stored before the fix keeps its old binding until it is entered again or the master key is rotated, so until then a direct edit of the database row can still redirect it.
 
@@ -64,43 +72,48 @@ No unauthenticated bypass, no cross-tenant data access and no leaked credential 
 - **M6. Tool-call `arguments` sent as a JSON object are judged as `{}` but forwarded unchanged.** `crates/fw-adapters/src/openai.rs:206`.
   - **Fixed 2026-12-24.** An object is judged as what it says and the reply is re-encoded, so a key repeated in the provider's bytes cannot differ from what was judged. Any other non-text value is refused. On a stream every non-text value is refused, because held frames are released as they came.
 - **M7. Stream frames the filter cannot parse are forwarded**, and frame splitting differs from the SSE specification (needs a malicious or non-conforming upstream). `crates/fw-adapters/src/openai.rs:381`, `crates/fw-adapters/src/sse.rs:43`.
+  - **Fixed 2026-12-27.** A frame that cannot be read is dropped, and one that another reader could take differently is written again from what was judged. Frames are split at every blank line the specification knows.
 - **M8. The MCP tool pin covers `description`, `inputSchema` and `annotations`, but the whole tool object is served.** A server can add poisoned text in `title` or `outputSchema` after approval. `crates/fw-policy/src/registry.rs:215`, `crates/fw-gateway/src/mcp.rs:308`.
   - **Fixed 2026-12-24.** The pin also covers `title` and `outputSchema`, and an agent is served only what the pin covers; `_meta`, `icons` and unknown fields are left out.
 - **M9. MCP results are scanned as a reduced text view while the full `content` is returned.** `crates/fw-gateway/src/mcp.rs:321`.
+  - **Fixed 2026-12-27.** Everything textual in a result is scanned: structured content, titles, links, annotations, unknown fields, and text inside encoded resources. Left over: the bytes of pictures, sound and PDFs are passed on unread, and a model that sees them can read text in them.
 - **M10. Only the messages after the last assistant message are inspected inbound.** A request that ends with an assistant message is not inspected by the detector at all (DLP still scans it). `crates/fw-adapters/src/openai.rs:98`.
   - **Fixed 2026-12-26.** Every message that is not the assistant's is checked the first time a session brings it, wherever it is in the conversation, and the session remembers which were (as hashes, for 30 days). Left over: what a client claims the assistant said is not scored.
 
 ### Detection evasion
 
 - **M11. Text over 256 KiB is scanned head and tail only**, with no signal policy can see. `crates/fw-detect/src/detector.rs:237`.
+  - **Fixed 2026-12-27.** The patterns read up to 32 MiB, more than a request may bring (8 MiB by default). A session whose text was not read in full, by the patterns or the classifier, gets the taint label `partly_checked`, which a policy can use.
 - **M12. Unicode tag characters and combining marks defeat the phrase rules; the base64 decode budget can be exhausted with decoys.** `crates/fw-detect/src/normalize.rs`.
-  - **Partly fixed.** Tag characters are removed before the rules run. Combining marks and the decode budget (32 segments, 64 KB) are open.
+  - **Fixed 2026-12-27.** Tag characters and combining marks are removed and accented letters read as plain ones before the rules run. The decoder has no budget to use up: it reads every encoded piece, and base64 inside base64.
 - **M13. A secret split across two text parts is scanned in pieces and joined for Anthropic backends.** `crates/fw-adapters/src/anthropic.rs:57`.
+  - **Fixed 2026-12-27 for secrets.** The parts of a message are also scanned as one text, and redacted in each part. Left over: the injection rules read each part alone, so an instruction cut in the middle of a word is not put together.
 
 ### Availability and audit
 
 - **M14. Denial of service.** Upstream response bodies and stream frames are buffered without a size cap; the live feed's 200 global slots are taken before sign-in; there is no inbound request timeout, concurrency limit or failed-auth throttle; the DLP scan runs synchronously outside the decision deadline. `crates/fw-gateway/src/chat.rs:345`, `crates/fw-adapters/src/sse.rs:26`, `crates/fw-console/src/feed.rs:139`.
-  - **Partly fixed 2026-12-26.** What the gateway holds of one provider reply is limited (`FW_MAX_RESPONSE_BYTES`, 16 MiB), whole or streamed, and a frame that arrives in many pieces is searched once. Open: the feed's slots, an inbound request timeout, a concurrency limit, a throttle on failed keys, and the DLP scan outside the deadline. Keep the gateway off the open internet, or put a proxy with those limits in front.
+  - **Fixed 2026-12-26 and 2026-12-27.** Limits on what is held of one provider reply (`FW_MAX_RESPONSE_BYTES`), on requests and connections at once (`FW_MAX_CONCURRENT_REQUESTS`, `FW_MAX_CONNECTIONS`), on the time to send headers and body, and on wrong keys per address (`FW_MAX_WRONG_KEYS`). The live feed gives a place only to those who signed in. Long texts are scanned on threads of their own, so they hold up no other request. Left over: no rate limit per key, and a flood from many addresses is for the network in front.
 - **M15. The audit chain is unkeyed and its checkpoints live in the same database.** A database owner can truncate history to an earlier checkpoint, delete all checkpoints (verification only adds a note) or remove a whole node's chain, and `fw audit verify` stays clean. Signing is optional. `crates/fw-audit/src/verify.rs:348`, `crates/fw-audit/src/checkpoint.rs:129`.
+  - **Fixed 2026-12-27 for those who use it.** `fw audit verify --anchor <file>` remembers outside the database where each chain ended, and reports a chain that was cut, rewritten or removed, or lost its checkpoints. Keep the file where the database's owner cannot write, and run the check on a schedule: what was added since the last run is only as safe as before.
 
 ## Low
 
-- Upstream error bodies are passed to the caller uninspected (since 2026-12-26 up to the reply size limit). `crates/fw-gateway/src/chat.rs:360`.
-- API keys have no expiry; the auth cache TTL has no upper bound. (Partly fixed: the console revokes a single key.)
-- The gateway's database role can write `_sqlx_migrations`. `crates/fw-store/migrations/0006_security.up.sql:11`.
+- **Fixed.** Only a provider error's message, type, code and parameter are passed on; the message loses its links, and is withheld if it contains an attack or a secret. Upstream error bodies are passed to the caller uninspected. `crates/fw-gateway/src/chat.rs:360`.
+- **Fixed.** API keys have no expiry; the auth cache TTL has no upper bound. A key can be issued for a number of days (console, `fw keys create --expires-days`), one from a sign-in works for 30 days, and the cache holds for at most 300 seconds. Existing keys have no end date.
+- **Fixed.** The gateway's database role can write `_sqlx_migrations`. `crates/fw-store/migrations/0006_security.up.sql:11`.
 - **Fixed.** The circuit-breaker key is not tenant-scoped. `crates/fw-store/src/catalog.rs:43`.
-- An approval's audit record is written before the decision is known to be valid, with no compensating record. `crates/fw-control/src/lib.rs:246`.
-- **Fixed in the console.** CSV formula injection in the usage download. `console/src/pages/Usage.tsx:72`. (`fw usage` CSV output is written as it is.)
-- Sink configuration, which can include a URL with a token, is visible to console viewers and copied into audit records. `crates/fw-console/src/exports.rs`.
-- Approval notifications carry raw tool arguments; notifier URLs accept plain http and are not address-checked; the webhook signature has no timestamp. `crates/fw-notify/src/lib.rs`.
+- **Fixed:** a decision on a closed approval is refused before it is recorded, and one that fails later is followed by an `approval_not_decided` record (the second part has no test). An approval's audit record is written before the decision is known to be valid, with no compensating record. `crates/fw-control/src/lib.rs:246`.
+- **Fixed**, in the console and in `fw usage`. CSV formula injection in the usage download. `console/src/pages/Usage.tsx:72`.
+- **Fixed:** they see where a URL leads, without its path. Sink configuration, which can include a URL with a token, is visible to console viewers and copied into audit records. `crates/fw-console/src/exports.rs`.
+- **Fixed:** `FW_NOTIFY_ARGS=false` leaves the arguments out; http needs `FW_EXPORT_ALLOW_HTTP`; addresses are checked; `X-FW-Signature-V2` covers the time. Approval notifications carry raw tool arguments; notifier URLs accept plain http and are not address-checked; the webhook signature has no timestamp. `crates/fw-notify/src/lib.rs`.
 - **Fixed:** a listener without a token is refused at start unless `FW_METRICS_ALLOW_OPEN` is set, and only console managers see the totals. The metrics endpoint is unauthenticated unless `FW_METRICS_TOKEN` is set, and the console health page shows process-wide totals to any tenant's viewer.
-- Policy simulate skips the size cap and runs on the async runtime. `crates/fw-console/src/authoring.rs:224`.
+- **Fixed.** Policy simulate skips the size cap and runs on the async runtime. `crates/fw-console/src/authoring.rs:224`.
 - **Fixed.** CLI audit redaction misses `--set` and `--config` values. `crates/fw-cli/src/admin_audit.rs:53`.
-- With `FW_FAIL_OPEN_TEXT` on, tool results are also allowed through on a degraded decision.
-- A facet whose argument is absent is silently skipped; path normalisation is lexical only. `crates/fw-policy/src/args.rs:44`.
+- **Fixed.** With `FW_FAIL_OPEN_TEXT` on, tool results are also allowed through on a degraded decision.
+- **Partly fixed.** A facet whose argument is absent is silently skipped; path normalisation is lexical only. `crates/fw-policy/src/args.rs:44`. By design: a permit that asks for the argument (`context.args has path`) does not match without it, and an argument every call needs belongs in the tool's schema as `required`. Links between files are known only to the tool's server, so it has to check the final path itself.
 - **Fixed.** The ONNX model file is not hashed before loading. `crates/fw-detect/src/onnx.rs:61`.
-- A parent session may belong to another principal in the same tenant; a principal can pre-create a session ID another will use. `crates/fw-store/src/session.rs`.
-- **Partly fixed:** Actions and the Dockerfile's base images are pinned by digest; Postgres and Caddy in the Compose file are not. Docker base images and GitHub Actions are referenced by moving tags. The compose file publishes the gateway on all interfaces over plain HTTP (labelled development-only).
+- **Partly fixed.** A parent session may belong to another principal in the same tenant; a principal can pre-create a session ID another will use. `crates/fw-store/src/session.rs`. Someone else's session as the parent now passes on only what restricts (taint, scores), not the targets it knows. A session ID that belongs to someone else is refused, so whoever guesses an ID first can keep its owner from using it; use IDs nobody can guess.
+- **Fixed:** all are pinned by digest, and the Compose file publishes the gateway on this machine only, unless `FW_PUBLISH_ADDRESS` says otherwise. Docker base images and GitHub Actions are referenced by moving tags. The compose file publishes the gateway on all interfaces over plain HTTP (labelled development-only).
 - **Fixed.** The usage keys endpoint named people to console viewers; it now requires the payload role and records the access.
 
 ## Found sound

@@ -506,7 +506,11 @@ pub async fn open(
         if r.carried.injection >= CARRIED_MAX {
             facts.taint.insert("untrusted".to_string());
         }
-        known.extend(r.known_targets.iter().cloned());
+        // The one fact here that permits more: only from the caller's own
+        // sessions, as anyone can name someone else's as the parent.
+        if r.told.own {
+            known.extend(r.known_targets.iter().cloned());
+        }
     }
     let quarantined = rows.iter().find_map(|r| r.quarantine.clone());
     let conversation = rows.iter().any(|r| r.conversation);

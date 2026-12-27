@@ -23,7 +23,7 @@ x-owner-db: &owner-db
 
 services:
   postgres:
-    image: postgres:16
+    image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
     restart: unless-stopped
     environment:
       POSTGRES_USER: fw_owner
@@ -131,6 +131,7 @@ services:
       FW_NOTIFY_POLL_SECS:
       FW_NOTIFY_MAX_ATTEMPTS:
       FW_NOTIFY_TIMEOUT_SECS:
+      FW_NOTIFY_ARGS:
       FW_APPROVAL_SWEEP_SECS:
       # Console sign-in through an identity provider.
       FW_OIDC_ISSUER:
@@ -155,6 +156,10 @@ services:
       # Limits and timeouts.
       FW_MAX_BODY_BYTES:
       FW_MAX_RESPONSE_BYTES:
+      FW_MAX_CONCURRENT_REQUESTS:
+      FW_MAX_CONNECTIONS:
+      FW_REQUEST_BODY_TIMEOUT_SECS:
+      FW_MAX_WRONG_KEYS:
       FW_SESSION_CARRY_SECS:
       FW_AUTH_CACHE_TTL_SECS:
       FW_DB_MAX_CONNECTIONS:
@@ -188,8 +193,11 @@ services:
       OTEL_RESOURCE_ATTRIBUTES:
       OTEL_TRACES_SAMPLER:
       OTEL_TRACES_SAMPLER_ARG:
+    # Plain HTTP carries the API keys readable, so only this machine reaches
+    # it. For others use `--profile tls`, or TLS in the gateway and
+    # FW_PUBLISH_ADDRESS=0.0.0.0.
     ports:
-      - "8080:8080"
+      - "${FW_PUBLISH_ADDRESS:-127.0.0.1}:8080:8080"
     depends_on:
       migrate: { condition: service_completed_successfully }
       mock-llm: { condition: service_started }
@@ -198,7 +206,7 @@ services:
   # https://localhost:8443 (see deploy/Caddyfile for the local CA).
   tls:
     profiles: ["tls"]
-    image: caddy:2
+    image: caddy:2@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     restart: unless-stopped
     environment:
       FW_TLS_HOST: ${FW_TLS_HOST:-localhost}

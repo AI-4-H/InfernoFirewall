@@ -20,7 +20,7 @@ use url::{Host, Url};
 
 mod resolver;
 
-pub use resolver::{private_hint, GuardedResolver};
+pub use resolver::{client, private_hint, GuardedResolver};
 
 /// Prefix an environment variable must have to be used as a provider credential.
 pub const KEY_ENV_PREFIX: &str = "FW_UPSTREAM_KEY_";
@@ -124,6 +124,26 @@ pub fn check_destination(raw: &str, deny_private: bool) -> Result<Url, String> {
     Ok(u)
 }
 
+/// A URL for showing: where it leads, without the path, query and credentials,
+/// any of which can be a secret (a Slack webhook is nothing but its path).
+pub fn shown(raw: &str) -> String {
+    let Ok(u) = Url::parse(raw.trim()) else {
+        return "(not a valid URL)".into();
+    };
+    let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let more = u.path().len() > 1
+        || u.query().is_some()
+        || u.fragment().is_some()
+        || !u.username().is_empty()
+        || u.password().is_some();
+    format!(
+        "{}://{}{port}/{}",
+        u.scheme(),
+        u.host_str().unwrap_or_default(),
+        if more { "\u{2026}" } else { "" }
+    )
+}
+
 fn check(raw: &str, allow_query: bool) -> Result<Url, String> {
     let u = Url::parse(raw.trim()).map_err(|e| format!("not a valid URL: {e}"))?;
     if !matches!(u.scheme(), "http" | "https") {
@@ -170,6 +190,28 @@ pub fn check_host_port(hostport: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shown_url_says_where_and_nothing_secret() {
+        for (url, want) in [
+            (
+                "https://hooks.slack.com/services/T0/B0/secret",
+                "https://hooks.slack.com/\u{2026}",
+            ),
+            (
+                "https://siem.example:8088/?token=secret",
+                "https://siem.example:8088/\u{2026}",
+            ),
+            (
+                "https://user:secret@siem.example",
+                "https://siem.example/\u{2026}",
+            ),
+            ("https://siem.example/", "https://siem.example/"),
+            ("secret", "(not a valid URL)"),
+        ] {
+            assert_eq!(shown(url), want);
+        }
+    }
 
     #[test]
     fn credential_variables_must_be_made_for_the_purpose() {

@@ -23,6 +23,9 @@ use uuid::Uuid;
 
 use crate::{err, ok, unavailable, ApiResult, ConsoleState};
 
+/// How long the key of a sign-in works. The next sign-in issues another.
+const OIDC_KEY_DAYS: i32 = 30;
+
 pub struct Config {
     pub issuer: String,
     pub client_id: String,
@@ -212,6 +215,7 @@ pub async fn login(State(st): State<ConsoleState>, Json(body): Json<Value>) -> A
         Uuid::new_v4(),
         "oidc login",
         &key,
+        Some(OIDC_KEY_DAYS),
     )
     .await
     .map_err(unavailable)?;
@@ -226,6 +230,7 @@ pub async fn login(State(st): State<ConsoleState>, Json(body): Json<Value>) -> A
     ok(json!({
         "principal": { "id": principal, "name": name },
         "key": key.secret,
+        "expires_days": OIDC_KEY_DAYS,
         "note": "the key is stored as a hash and shown only here",
     }))
 }

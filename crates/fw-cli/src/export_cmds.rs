@@ -148,7 +148,7 @@ async fn tenant_id(pool: &PgPool, name: &str) -> Result<Uuid> {
     t.with_context(|| format!("no tenant named {name:?}"))
 }
 
-fn allow_http() -> bool {
+pub(crate) fn allow_http() -> bool {
     matches!(
         std::env::var("FW_EXPORT_ALLOW_HTTP").as_deref(),
         Ok("true" | "1" | "yes")

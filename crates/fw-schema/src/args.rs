@@ -146,6 +146,13 @@ fn normalize_number(n: Number) -> Number {
     n
 }
 
+/// Parse JSON that every reader understands the same way: an object that names
+/// a key twice is refused.
+pub fn parse_strict(raw: &str) -> Result<Value, SchemaError> {
+    let strict: Strict = serde_json::from_str(raw).map_err(|e| classify(e.to_string()))?;
+    Ok(strict.0)
+}
+
 /// A JSON value whose objects reject duplicate keys while parsing.
 struct Strict(Value);
 

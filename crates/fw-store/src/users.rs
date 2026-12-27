@@ -24,6 +24,8 @@ pub struct Key {
     pub created_at: String,
     pub last_used_at: Option<String>,
     pub revoked_at: Option<String>,
+    pub expires_at: Option<String>,
+    pub expired: bool,
 }
 
 pub async fn list(pool: &PgPool, tenant: Uuid) -> Result<(Vec<User>, Vec<Key>)> {
@@ -50,7 +52,9 @@ pub async fn list(pool: &PgPool, tenant: Uuid) -> Result<(Vec<User>, Vec<Key>)> 
         "SELECT id, principal_id, name, key_prefix,
                 to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created,
                 to_char(last_used_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS used,
-                to_char(revoked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS revoked
+                to_char(revoked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS revoked,
+                to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS expires,
+                COALESCE(expires_at <= now(), false) AS expired
            FROM api_keys WHERE tenant_id = $1 ORDER BY created_at DESC, id",
     )
     .bind(tenant)
@@ -66,6 +70,8 @@ pub async fn list(pool: &PgPool, tenant: Uuid) -> Result<(Vec<User>, Vec<Key>)> 
             created_at: r.get("created"),
             last_used_at: r.get("used"),
             revoked_at: r.get("revoked"),
+            expires_at: r.get("expires"),
+            expired: r.get("expired"),
         })
         .collect();
     tx.commit().await?;
@@ -111,6 +117,7 @@ pub async fn update(
 }
 
 /// INSERT ... SELECT keeps a foreign tenant's principal indistinguishable from a missing one.
+/// With `days`, the key stops working after that many.
 pub async fn issue_key(
     pool: &PgPool,
     tenant: Uuid,
@@ -118,11 +125,12 @@ pub async fn issue_key(
     id: Uuid,
     name: &str,
     key: &ApiKey,
+    days: Option<i32>,
 ) -> Result<bool> {
     let mut tx = tenant_tx(pool, tenant).await?;
     let r = sqlx::query(
-        "INSERT INTO api_keys (tenant_id, principal_id, id, name, key_prefix, key_hash)
-         SELECT tenant_id, id, $3, $4, $5, $6 FROM principals WHERE tenant_id = $1 AND id = $2",
+        "INSERT INTO api_keys (tenant_id, principal_id, id, name, key_prefix, key_hash, expires_at)
+         SELECT tenant_id, id, $3, $4, $5, $6, now() + make_interval(days => $7) FROM principals WHERE tenant_id = $1 AND id = $2",
     )
     .bind(tenant)
     .bind(principal)
@@ -130,6 +138,7 @@ pub async fn issue_key(
     .bind(name)
     .bind(&key.prefix)
     .bind(key.hash.as_slice())
+    .bind(days)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

@@ -67,7 +67,8 @@ missing.
   provider's own API there is a CONNECT proxy, which decides who may connect where and records it but cannot
   see the content.
 - **Records everything verifiably.** A hash-chained audit log: `fw audit verify` detects edits and deletions
-  and, once you set a signing key, a log cut off at its end. `fw replay` re-runs past traffic under the same
+  and, with a signing key and a small file you keep elsewhere, a log that was cut off or replaced
+  ([how](docs/install.md#check-the-audit-log-on-a-schedule)). `fw replay` re-runs past traffic under the same
   or a candidate policy.
   Each tenant chooses what its session log keeps (nothing, redacted text or full text) and for how long.
 - **Reports.** Export per tenant to syslog, Splunk, OpenSearch, Kafka, S3, OTLP and webhooks; Prometheus
@@ -347,12 +348,16 @@ gateway's `environment` block in `deploy/docker-compose.yml` lists the ones that
 | `FW_DB_MAX_CONNECTIONS` | `16` | Database connections of one gateway |
 | `FW_LISTEN` | `0.0.0.0:8080` | Bind address |
 | `FW_DECISION_DEADLINE_MS` | `3000`; with a classifier at least its timeout plus 2 s | Hard deadline for one firewall decision. Set it longer than `FW_CLASSIFIER_TIMEOUT_MS`; the gateway warns at start when it is not. A tenant's own classifier limit extends it to that limit plus 2 s |
-| `FW_FAIL_OPEN_TEXT` | `false` | Allow plain text if the firewall itself fails (tool calls never fail open: a request that goes on with a message it could not check is refused every tool call) |
+| `FW_FAIL_OPEN_TEXT` | `false` | Allow plain text if the firewall itself fails (tool calls and tool results never fail open: a request that goes on with a message it could not check is refused every tool call) |
 | `FW_STEER` | `true` | When a model first goes against an instruction, tell it which and ask it again, once (a second request to the provider). Off: the reply is the refusal |
-| `FW_AUTH_CACHE_TTL_SECS` | `5` | Key and route cache; a revoked key stops working within this window |
+| `FW_AUTH_CACHE_TTL_SECS` | `5` | Key and route cache; a revoked or expired key stops working within this window. At most `300` |
 | `FW_SESSION_CARRY_SECS` | `3600` | A session ID the caller has not used before starts with the taint, data classes and scores of the same principal's sessions from this window, so naming a new session does not shed them; `0` starts every session clean. Scores carry over up to 0.89: under the baseline policy a suspicion from an earlier session holds writes and new destinations for approval, and does not block |
 | `FW_MAX_BODY_BYTES` | `8388608` | Request size limit |
 | `FW_MAX_RESPONSE_BYTES` | `16777216` | The most of one provider reply the gateway holds in memory: a whole reply, or for a stream its text and unfinished frames. A larger reply is cut off with an error |
+| `FW_MAX_CONCURRENT_REQUESTS` | `256` | Requests in progress at once, streamed replies included. One more is answered with `503 overloaded` (safe to send again); `0`: no limit |
+| `FW_REQUEST_BODY_TIMEOUT_SECS` | `60` | Time for a request's body to arrive; `0`: no limit |
+| `FW_MAX_CONNECTIONS` | `4096` | Open connections; more wait. One that sends no complete request headers for 150 seconds is closed |
+| `FW_MAX_WRONG_KEYS` | `60` | Wrong API keys per client address and minute. Past it, a key that has not worked before is refused from that address (`429 too_many_wrong_keys`) without being looked up; keys in use go on working. `0`: no limit |
 | `FW_UPSTREAM_HEADER_TIMEOUT_SECS` | `30` | Time for the provider to start answering |
 | `FW_UPSTREAM_IDLE_TIMEOUT_SECS` | `120` | Max gap between streamed chunks |
 | `FW_UPSTREAM_RETRIES` | `2` | Retries on connect errors and 502/503/504 |
@@ -378,6 +383,7 @@ gateway's `environment` block in `deploy/docker-compose.yml` lists the ones that
 | `FW_PUBLIC_URL` | none | The gateway's address as approvers reach it; notices link to `<url>/v1/approvals/<id>` |
 | `FW_OIDC_ISSUER` / `FW_OIDC_CLIENT_ID` / `FW_OIDC_JWKS_URL` | none | Console sign-in with an identity provider's tokens (RS256): the issuer, the client ID expected as audience, and the address of the issuer's keys; set all three |
 | `FW_NOTIFY_POLL_SECS` / `FW_NOTIFY_MAX_ATTEMPTS` / `FW_NOTIFY_TIMEOUT_SECS` | `10` / `6` / `10` | Outbox retry interval, attempts before a notice is given up, time for one delivery |
+| `FW_NOTIFY_ARGS` | `true` | Put a held call's arguments in approval notices. `false`: approvers read them in the console |
 | `FW_APPROVAL_SWEEP_SECS` | `30` | How often past-deadline approvals are marked expired |
 | `FW_NODE_ID` | `$HOSTNAME`, else `node-1` | Names this gateway's audit chain. Give each running gateway its own |
 | `FW_AUDIT_SIGNING_KEY` | none | Checkpoint signing seed (`fw audit keygen`). Without it, no checkpoints are written |

@@ -15,7 +15,11 @@ pub fn class_of(kind: &str) -> &'static str {
     match kind {
         "prompt" | "model_text" | "tool_call_proposed" | "tool_result" | "model_call"
         | "model_route" | "model_output" => "decision",
-        "console_action" | "admin_action" | "approval_decided" | "session_released" => "mutation",
+        "console_action"
+        | "admin_action"
+        | "approval_decided"
+        | "approval_not_decided"
+        | "session_released" => "mutation",
         "payload_viewed" | "usage_viewed" => "access",
         "usage_event" => "usage",
         _ => "system",

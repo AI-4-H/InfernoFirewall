@@ -340,13 +340,20 @@ async fn a_forged_checkpoint_is_caught_by_signature_and_by_a_pinned_key() {
     db.cleanup().await;
 }
 
-/// The limit the README states: an attacker who rewrites the records, fixes
-/// every hash after the edit, and removes the checkpoints and resets the head
-/// is not detected. This test pins that behaviour so the documentation stays true.
+/// An attacker who can write to the whole database can cut the chain, remove the
+/// checkpoints and reset the head. The database alone does not show that; what
+/// an earlier check wrote down elsewhere does.
 #[tokio::test]
-async fn documented_gap_a_full_rewrite_with_checkpoints_removed_verifies() {
+async fn a_full_rewrite_with_checkpoints_removed_shows_only_against_an_anchor() {
     let db = db!();
     let (tenant, _) = chain(&db, 60).await;
+    let before = verify::verify(&db.app, &opts(tenant)).await.unwrap();
+    let anchors: Vec<_> = before.nodes.iter().filter_map(|n| n.end.clone()).collect();
+    assert_eq!((anchors[0].seq, anchors[0].checkpoint), (60, Some(60)));
+    let against = |anchors: &[verify::Anchor]| VerifyOptions {
+        anchors: anchors.to_vec(),
+        ..opts(tenant)
+    };
     sqlx::query("ALTER TABLE audit_heads DISABLE TRIGGER audit_heads_guard")
         .execute(&db.owner)
         .await
@@ -374,6 +381,35 @@ async fn documented_gap_a_full_rewrite_with_checkpoints_removed_verifies() {
         .notes
         .iter()
         .any(|n| n.contains("no signed checkpoints")));
+
+    // What was remembered elsewhere gives it away.
+    let r = verify::verify(&db.app, &against(&anchors)).await.unwrap();
+    assert_eq!(
+        kinds(&r),
+        BTreeSet::from(["AnchorMismatch".to_string(), "TruncatedTail".to_string()])
+    );
+    // Also once the chain has grown past the place again.
+    let (w, _h) = AuditWriter::spawn(db.app.clone(), cfg("n1"));
+    fill(&w, tenant, 50).await;
+    let r = verify::verify(&db.app, &against(&anchors)).await.unwrap();
+    assert_eq!(kinds(&r), BTreeSet::from(["AnchorMismatch".to_string()]));
+    // And when nothing of the chain is left. Other tenants' chains are not missed.
+    for t in ["decisions", "audit_heads"] {
+        sqlx::query(&format!("DELETE FROM {t} WHERE tenant_id = $1"))
+            .bind(tenant)
+            .execute(&db.owner)
+            .await
+            .unwrap();
+    }
+    assert!(verify::verify(&db.app, &opts(tenant)).await.unwrap().ok());
+    let r = verify::verify(&db.app, &against(&anchors)).await.unwrap();
+    assert!(kinds(&r).contains("TruncatedTail"), "{:?}", r.nodes);
+    let mut foreign = anchors.clone();
+    foreign[0].tenant = Uuid::new_v4();
+    assert!(verify::verify(&db.app, &against(&foreign))
+        .await
+        .unwrap()
+        .ok());
     db.cleanup().await;
 }
 

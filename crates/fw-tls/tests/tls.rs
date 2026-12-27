@@ -351,3 +351,69 @@ fn handshake_limits_come_from_the_environment() {
     let e = fw_tls::Settings::from_vars(get(zero)).unwrap_err();
     assert!(e.contains("at least 1"), "{e}");
 }
+
+/// The gateway's own server loop: it serves, tells handlers the address, and
+/// neither lets a slow client keep a connection nor stops while one is served.
+#[tokio::test]
+async fn a_client_that_never_finishes_its_headers_is_let_go() {
+    let listener = Listener::bind(SocketAddr::from(([127, 0, 0, 1], 0)), None)
+        .await
+        .unwrap();
+    let addr = axum::serve::Listener::local_addr(&listener).unwrap();
+    let app = Router::new()
+        .route(
+            "/peer",
+            get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move { peer.ip().to_string() }),
+        )
+        .route(
+            "/slow",
+            get(|| async {
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                "done"
+            }),
+        );
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let limits = fw_tls::serve::Limits {
+        header_timeout: Duration::from_millis(300),
+        max_connections: 2,
+    };
+    let server = tokio::spawn(fw_tls::serve::serve(listener, app, limits, async {
+        let _ = stopped.await;
+    }));
+    // Two clients take both places and send half a request each.
+    let mut slow = Vec::new();
+    for _ in 0..2 {
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(b"GET /peer HTTP/1.1\r\nhost: x\r\nx-a")
+            .await
+            .unwrap();
+        slow.push(s);
+    }
+    // Served once they are let go.
+    let ask = |path: &str| reqwest::get(format!("http://{addr}{path}"));
+    let r = tokio::time::timeout(Duration::from_secs(5), ask("/peer"))
+        .await
+        .expect("the slow clients still hold their places")
+        .unwrap();
+    assert_eq!(r.text().await.unwrap(), "127.0.0.1");
+    for mut s in slow {
+        let mut rest = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut rest))
+            .await
+            .expect("closed")
+            .unwrap();
+    }
+
+    // A request in progress is finished before the server stops.
+    let running = tokio::spawn(ask("/slow"));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    stop.send(()).unwrap();
+    assert_eq!(
+        running.await.unwrap().unwrap().text().await.unwrap(),
+        "done"
+    );
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("the server stops")
+        .unwrap();
+}

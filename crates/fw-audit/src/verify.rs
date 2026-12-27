@@ -7,17 +7,19 @@
 //! out of order or forged without the chain (broken link), and a cut tail (a
 //! signed checkpoint, or the head row, points past the last record).
 //!
-//! What it cannot detect: someone who can rewrite records, recompute every
-//! hash after the edit, delete the checkpoints after it and re-sign the rest
-//! with a key you do not pin. Checkpoints live in the same database by
-//! design; pinning the public key (`--public-key`) closes the re-signing
-//! route, and copying checkpoints elsewhere closes the rest (not built).
+//! What the database alone cannot show: someone who can write to all of it can
+//! cut a chain back to an earlier checkpoint, delete checkpoints, remove a
+//! whole chain, or rewrite records and sign them again with another key.
+//! Pinning the public key (`--public-key`) catches the last; the others need a
+//! memory outside the database. That is an [`Anchor`]: where each chain ended
+//! when it was last checked, in a file that `--anchor` reads and keeps up to
+//! date. What was written after the last check is only as safe as before.
 
 use std::collections::BTreeMap;
 
 use futures_util::TryStreamExt;
 use fw_store::{tenant_tx, PgPool};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -35,6 +37,20 @@ pub struct VerifyOptions {
     pub to_us: Option<i64>,
     /// The public key checkpoints must be signed with.
     pub pinned_key: Option<[u8; 32]>,
+    /// Where chains ended at an earlier check. Other tenants' are ignored.
+    pub anchors: Vec<Anchor>,
+}
+
+/// Where one chain ended when it was found in order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Anchor {
+    pub tenant: Uuid,
+    pub node: String,
+    pub seq: i64,
+    /// The hash of record `seq`, in hex.
+    pub hash: String,
+    /// The last record a signed checkpoint covered, if any did.
+    pub checkpoint: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -58,6 +74,8 @@ pub enum ProblemKind {
     TruncatedTail,
     /// The chain head row disagrees with the records.
     HeadMismatch,
+    /// The chain is not the one an earlier check saw.
+    AnchorMismatch,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -74,6 +92,9 @@ pub struct NodeReport {
     pub first_seq: Option<i64>,
     pub last_seq: Option<i64>,
     pub checkpoints_verified: u64,
+    /// Where the chain ends, for the next check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end: Option<Anchor>,
     pub problems: Vec<Problem>,
     pub notes: Vec<String>,
 }
@@ -121,6 +142,13 @@ pub async fn verify(pool: &PgPool, o: &VerifyOptions) -> Result<Report, String> 
         .await
         .map_err(e)?,
     };
+    // A chain that was there before and is gone has to be missed.
+    let mut nodes = nodes;
+    for a in o.anchors.iter().filter(|a| a.tenant == o.tenant) {
+        if o.node.as_ref().is_none_or(|n| *n == a.node) && !nodes.contains(&a.node) {
+            nodes.push(a.node.clone());
+        }
+    }
     let mut report = Report {
         tenant: o.tenant,
         nodes: Vec::new(),
@@ -350,6 +378,68 @@ async fn verify_node(
             "there are no signed checkpoints for this chain, so deletion of its tail cannot be detected"
                 .into(),
         );
+    }
+
+    // What an earlier check saw.
+    let known = o
+        .anchors
+        .iter()
+        .find(|a| a.tenant == o.tenant && a.node == node);
+    if let Some(a) = known {
+        let row = sqlx::query(
+            "SELECT (SELECT max(seq) FROM decisions WHERE tenant_id = $1 AND node_id = $2) AS last,
+                    (SELECT record_hash FROM decisions
+                      WHERE tenant_id = $1 AND node_id = $2 AND seq = $3) AS hash",
+        )
+        .bind(o.tenant)
+        .bind(node)
+        .bind(a.seq)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(e)?;
+        let last: Option<i64> = row.get("last");
+        match row.get::<Option<Vec<u8>>, _>("hash") {
+            Some(h) if hex::encode(&h) != a.hash => problem(
+                Some(a.seq),
+                ProblemKind::AnchorMismatch,
+                "the record is not the one an earlier check saw".into(),
+            ),
+            Some(_) => {}
+            None if last.is_none_or(|l| l < a.seq) => problem(
+                Some(a.seq),
+                ProblemKind::TruncatedTail,
+                format!(
+                    "an earlier check saw record {} but the last record is {}",
+                    a.seq,
+                    last.map_or("absent".to_string(), |l| l.to_string())
+                ),
+            ),
+            None => rep.notes.push(format!(
+                "record {}, where an earlier check ended, is not in this database any more \
+                 (archived or removed), so the chain cannot be compared with it",
+                a.seq
+            )),
+        }
+        let signed = cps.last().map(|c| c.seq);
+        if a.checkpoint.is_some_and(|c| signed.is_none_or(|s| s < c)) {
+            problem(
+                a.checkpoint,
+                ProblemKind::AnchorMismatch,
+                "an earlier check saw a signed checkpoint for this record, which is gone".into(),
+            );
+        }
+    }
+    if o.to_us.is_none() {
+        rep.end = match (rep.last_seq, last_computed) {
+            (Some(seq), Some(hash)) => Some(Anchor {
+                tenant: o.tenant,
+                node: node.to_string(),
+                seq,
+                hash: hex::encode(hash),
+                checkpoint: cps.last().map(|c| c.seq),
+            }),
+            _ => None,
+        };
     }
 
     // The head row, when the whole chain is being checked.

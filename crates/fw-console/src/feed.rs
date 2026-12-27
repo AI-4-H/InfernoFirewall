@@ -41,10 +41,16 @@ pub enum Notice {
 pub struct Feed {
     tx: broadcast::Sender<Notice>,
     slots: Arc<Semaphore>,
+    /// Connections that have not signed in yet.
+    waiting: Arc<Semaphore>,
 }
 
 /// How many viewers one process serves at once.
 const MAX_VIEWERS: usize = 200;
+
+/// How many connections may be signing in at once. They have ten seconds, and
+/// a place of their own: whoever has no key cannot use up the viewers' places.
+const MAX_WAITING: usize = 1000;
 
 impl Feed {
     /// A feed already listening.
@@ -96,6 +102,7 @@ impl Feed {
         Feed {
             tx,
             slots: Arc::new(Semaphore::new(MAX_VIEWERS)),
+            waiting: Arc::new(Semaphore::new(MAX_WAITING)),
         }
     }
 
@@ -127,8 +134,17 @@ struct Hello {
 }
 
 pub(crate) async fn live(State(st): State<ConsoleState>, ws: WebSocketUpgrade) -> Response {
+    let from = fw_store::auth::client();
     ws.max_message_size(16 * 1024)
-        .on_upgrade(move |socket| serve(st, socket))
+        .on_upgrade(move |socket| fw_store::auth::with_client(from, serve(st, socket)))
+}
+
+async fn busy(socket: &mut WebSocket) {
+    let _ = send(
+        socket,
+        json!({"type": "error", "code": "busy", "message": "too many viewers"}),
+    )
+    .await;
 }
 
 async fn send(socket: &mut WebSocket, v: Value) -> bool {
@@ -136,13 +152,8 @@ async fn send(socket: &mut WebSocket, v: Value) -> bool {
 }
 
 async fn serve(st: ConsoleState, mut socket: WebSocket) {
-    let Ok(_slot) = st.feed.slots.clone().try_acquire_owned() else {
-        let _ = send(
-            &mut socket,
-            json!({"type": "error", "code": "busy", "message": "too many viewers"}),
-        )
-        .await;
-        return;
+    let Ok(waiting) = st.feed.waiting.clone().try_acquire_owned() else {
+        return busy(&mut socket).await;
     };
     // The first message signs in.
     let hello = match tokio::time::timeout(Duration::from_secs(10), socket.recv()).await {
@@ -186,6 +197,10 @@ async fn serve(st: ConsoleState, mut socket: WebSocket) {
         .await;
         return;
     }
+    let Ok(_slot) = st.feed.slots.clone().try_acquire_owned() else {
+        return busy(&mut socket).await;
+    };
+    drop(waiting);
     let mut filter = Filter {
         // The feed is about what is new; paging and time windows do not apply.
         before: None,
