@@ -417,3 +417,66 @@ async fn a_client_that_never_finishes_its_headers_is_let_go() {
         .expect("the server stops")
         .unwrap();
 }
+
+/// With every connection the server allows in use, finished handshakes wait,
+/// and those count against the handshake limit too: past it, clients wait in
+/// the listen backlog instead of piling up here.
+#[tokio::test]
+async fn a_full_server_stops_taking_tls_connections() {
+    let pki = std::sync::Arc::new(TestPki::new());
+    let mut settings = pki.write("a", &pki.leaf("a.test", FAR), None);
+    settings.handshakes.max = 3;
+    settings.handshakes.per_address = 200;
+    let tls = Tls::load(settings).unwrap();
+    let acceptor = tls.acceptor(ALPN_HTTP1).unwrap();
+    let listener = Listener::bind(SocketAddr::from(([127, 0, 0, 1], 0)), Some(acceptor))
+        .await
+        .unwrap();
+    let addr = axum::serve::Listener::local_addr(&listener).unwrap();
+    let app = Router::new().route("/", get(|| async { "ok" }));
+    let limits = fw_tls::serve::Limits {
+        max_connections: 1,
+        ..Default::default()
+    };
+    tokio::spawn(fw_tls::serve::serve(
+        listener,
+        app,
+        limits,
+        std::future::pending(),
+    ));
+
+    // The one place is taken, by a client that then says nothing.
+    let mut first = pki.connect(addr).await.unwrap();
+    first
+        .write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let mut answer = [0u8; 12];
+    first.read_exact(&mut answer).await.unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 200");
+
+    let mut tries = tokio::task::JoinSet::new();
+    for _ in 0..100 {
+        let pki = pki.clone();
+        tries.spawn(async move {
+            tokio::time::timeout(Duration::from_millis(1500), pki.connect(addr)).await
+        });
+    }
+    let mut waiting = Vec::new();
+    while let Some(r) = tries.join_next().await {
+        if let Ok(Ok(s)) = r.unwrap() {
+            waiting.push(s);
+        }
+    }
+    assert_eq!(waiting.len(), 3, "finished handshakes held");
+
+    // They all go, and the server serves the next client.
+    drop((first, waiting));
+    let r = https_client(&pki)
+        .get(format!("https://localhost:{}/", addr.port()))
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.text().await.unwrap(), "ok");
+}

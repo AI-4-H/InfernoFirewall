@@ -399,7 +399,7 @@ gateway's `environment` block in `deploy/docker-compose.yml` lists the ones that
 | `FW_METRICS_LISTEN` / `FW_METRICS_TOKEN` | none | Address for the separate `/metrics` listener, and its bearer token. The gateway does not start with a listener and no token, unless `FW_METRICS_ALLOW_OPEN=true` |
 | `FW_TLS_CERT` / `FW_TLS_KEY` | none | PEM certificate (chain) and private key: every listener of the process speaks TLS only. Both or neither; the forward proxy reads the same two. See `docs/install.md`, step 6 |
 | `FW_TLS_RELOAD_SECS` | `60` | How often the certificate files are checked for a renewal (`0`: never; `SIGHUP` always reloads) |
-| `FW_TLS_HANDSHAKE_TIMEOUT_SECS` / `FW_TLS_MAX_HANDSHAKES` / `FW_TLS_MAX_HANDSHAKES_PER_ADDRESS` | `5` / `1024` / `32` | Time to finish a TLS handshake, handshakes in progress per listener, and per client address |
+| `FW_TLS_HANDSHAKE_TIMEOUT_SECS` / `FW_TLS_MAX_HANDSHAKES` / `FW_TLS_MAX_HANDSHAKES_PER_ADDRESS` | `5` / `1024` / `32` | Time to finish a TLS handshake, handshakes in progress per listener (with those done that a full server has yet to take), and per client address |
 | `FW_LOG_FORMAT` | text | `json` for structured logs |
 | `FW_DEBUG_LOG_REQUESTS` | `false` | Log a line for every HTTP request, at debug level |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) | none | OpenTelemetry collector for traces, OTLP over HTTP (`http://collector:4318`); unset means no tracing. The other standard `OTEL_*` variables apply (headers, timeout, service name, resource attributes, sampler); gRPC is not spoken. Same for `fw-proxy` |
