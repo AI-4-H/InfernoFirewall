@@ -4,7 +4,7 @@ use axum::Json;
 use serde_json::json;
 
 /// An error shaped like OpenAI's, so stock clients and SDKs handle it.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ApiError {
     pub status: StatusCode,
     pub code: &'static str,

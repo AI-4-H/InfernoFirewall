@@ -53,7 +53,7 @@ use upstream::Upstream;
 /// sent with is a different header, so the two can never be confused: the
 /// gateway forwards what it was given for the provider, never its own
 /// identity.
-fn auth_secret(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn auth_secret(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -735,11 +735,17 @@ impl AppState {
         if let Some(hit) = self.auth_cache.get(&hash) {
             return Ok(hit);
         }
+        // Refused already while this request was let in: not looked up, or
+        // counted as a wrong key, twice.
+        if let Some(e) = limits::refused(&hash) {
+            return Err(e);
+        }
         // Not shaped like a key of this gateway: refused without a lookup.
         if !secret.starts_with(fw_store::auth::KEY_PREFIX) {
             return Err(ApiError::unauthorized("Invalid API key."));
         }
         let from = fw_store::auth::client();
+        let _turn = self.limits.turn(&hash).await;
         self.limits
             .may_try(&hash, from)
             .map_err(ApiError::too_many_wrong_keys)?;
