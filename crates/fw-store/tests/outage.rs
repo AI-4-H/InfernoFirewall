@@ -129,11 +129,11 @@ async fn a_server_that_takes_no_writes_is_not_used() {
     let db = db!();
     let relay = db.relay().await;
     let pool = connect_service(&db.url(&relay), 2, LIMIT).await.unwrap();
-    let (role, name) = {
-        let o = db.app.connect_options();
-        let name = o.get_database().unwrap_or_default().to_string();
-        (o.get_username().to_string(), name)
-    };
+    let (role, name): (String, String) =
+        sqlx::query_as("SELECT current_user::text, current_database()::text")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     // What the server does for its side, when a gateway vanishes.
     let idle: String = sqlx::query_scalar("SHOW idle_in_transaction_session_timeout")
         .fetch_one(&pool)

@@ -3769,9 +3769,12 @@ async fn checked_messages_are_remembered_with_their_facts() {
 async fn several_machines_can_prepare_the_database_at_once() {
     let db = db!();
     let role = format!("fw_t_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    // With a character that SQL has to escape.
+    let mut password = uuid::Uuid::new_v4().to_string();
+    password.push('\'');
     let one = || async {
         fw_store::migrate(&db.owner).await?;
-        admin::ensure_app_login(&db.owner, &role, "a'b").await?;
+        admin::ensure_app_login(&db.owner, &role, &password).await?;
         admin::ensure_partitions(&db.owner, 9).await
     };
     let (a, b, c, d) = tokio::join!(one(), one(), one(), one());
