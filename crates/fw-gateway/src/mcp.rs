@@ -170,6 +170,13 @@ pub async fn mcp_post(
                    "error": {"code": -32600, "message": "Batched requests are not supported."}}),
         );
     }
+    if fw_schema::too_many_pieces(body.as_bytes()) {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"jsonrpc": "2.0", "id": null,
+                   "error": {"code": -32600, "message": "The request has too many JSON values."}}),
+        );
+    }
     let rpc: Rpc = match serde_json::from_str(&body) {
         Ok(r) => r,
         Err(_) => {

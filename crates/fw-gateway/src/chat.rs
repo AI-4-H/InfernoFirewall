@@ -1644,7 +1644,9 @@ fn stream_response(
                 break;
             }
             for mut frame in frames {
-                if too_large(frame.raw.len(), &filter, waiting) {
+                if too_large(frame.raw.len(), &filter, waiting)
+                    || fw_schema::too_many_pieces(frame.data.as_bytes())
+                {
                     failed = Some(REPLY_TOO_LARGE);
                     break 'read;
                 }

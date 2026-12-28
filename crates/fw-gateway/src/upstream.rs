@@ -123,6 +123,10 @@ async fn read_bounded(
         }
         buf.extend_from_slice(&chunk);
     }
+    // Small as text, but not once it is read.
+    if fw_schema::too_many_pieces(&buf) {
+        return Err(UpstreamError::TooLarge);
+    }
     Ok(buf.freeze())
 }
 

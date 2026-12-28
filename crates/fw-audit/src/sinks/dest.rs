@@ -349,6 +349,13 @@ impl Destination {
         })
     }
 
+    /// The credential of a sink that cannot do without one.
+    fn credential(&self) -> Result<&str, String> {
+        self.secret
+            .as_deref()
+            .ok_or_else(|| "this sink needs a credential; set one first".to_string())
+    }
+
     /// The document for one event in this sink's format (not for CEF, which is
     /// a line of text and only goes to syslog).
     fn doc(&self, ev: &Value) -> Value {
@@ -567,10 +574,7 @@ impl Destination {
                 "{}/services/collector/event",
                 c.url.trim_end_matches('/')
             ))
-            .header(
-                "authorization",
-                format!("Splunk {}", self.secret.as_deref().unwrap_or("")),
-            )
+            .header("authorization", format!("Splunk {}", self.credential()?))
             .header("content-type", "application/json")
             .body(body)
             .send()
@@ -636,14 +640,7 @@ impl Destination {
 
     async fn s3(&self, c: &S3Cfg, b: &Batch<'_>) -> Result<(), String> {
         let (key, body) = self.object(&c.prefix, b)?;
-        s3::put(
-            &self.http,
-            c,
-            self.secret.as_deref().unwrap_or(""),
-            &key,
-            body,
-        )
-        .await
+        s3::put(&self.http, c, self.credential()?, &key, body).await
     }
 
     async fn file(&self, c: &FileCfg, b: &Batch<'_>) -> Result<(), String> {
@@ -736,8 +733,7 @@ impl Destination {
                 }
                 if let Some(user) = &c.sasl_username {
                     use rskafka::client::{Credentials, SaslConfig};
-                    let cred =
-                        Credentials::new(user.clone(), self.secret.clone().unwrap_or_default());
+                    let cred = Credentials::new(user.clone(), self.credential()?.to_string());
                     builder = builder.sasl_config(match c.sasl_mechanism.as_deref() {
                         Some("plain") => SaslConfig::Plain(cred),
                         Some("scram-sha-512") => SaslConfig::ScramSha512(cred),

@@ -5491,6 +5491,94 @@ async fn a_whole_stream_in_one_piece_is_held_to_the_limit_too() {
     h.finish().await;
 }
 
+/// JSON made of very many small values is small as text and takes some sixty
+/// times as much memory once it is read. It is turned away unread, in a request
+/// as in a reply.
+#[tokio::test]
+async fn json_with_too_many_values_is_not_read() {
+    let many = format!("[{}0]", "{\"a\":0},".repeat(100_000));
+    let h = harness!(cfg: |c| c.upstream_retries = 0);
+    let post = |path: &str, body: String| {
+        h.client
+            .post(format!("{}{path}", h.gw))
+            .bearer_auth(&h.key)
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+    };
+    let r = post(
+        "/v1/chat/completions",
+        format!(r#"{{"model":"fast","messages":{many}}}"#),
+    );
+    let r = r.await.unwrap();
+    assert_eq!(r.status(), 400);
+    let text = r.text().await.unwrap();
+    assert!(text.contains("more than 250000 JSON values"), "{text}");
+    let r = post(
+        "/mcp",
+        format!(r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{many}}}"#),
+    );
+    let r = r.await.unwrap();
+    assert_eq!(r.status(), 400);
+    let text = r.text().await.unwrap();
+    assert!(text.contains("too many JSON values"), "{text}");
+    // As long, but text: this is read.
+    let long =
+        json!({"model": "fast", "messages": [{"role": "user", "content": "[{,:".repeat(200_000)}]});
+    let r = post("/v1/chat/completions", long.to_string())
+        .await
+        .unwrap();
+    assert_ne!(r.status(), 400, "{}", r.text().await.unwrap());
+
+    for (kind, stream) in [
+        ("openai", false),
+        ("openai", true),
+        ("anthropic", false),
+        ("anthropic", true),
+    ] {
+        let reply = if stream {
+            format!("data: {{\"x\":{many}}}\n\ndata: [DONE]\n\n")
+        } else {
+            format!("{{\"x\":{many}}}")
+        };
+        let ctype = if stream {
+            "text/event-stream"
+        } else {
+            "application/json"
+        };
+        let handler = move || async move { ([("content-type", ctype)], reply) };
+        let url = serve(
+            axum::Router::new()
+                .route("/v1/chat/completions", axum::routing::post(handler.clone()))
+                .route("/v1/messages", axum::routing::post(handler)),
+        )
+        .await;
+        let p = admin::upsert_provider(&h.db.owner, h.tenant, kind, kind, &url, None)
+            .await
+            .unwrap();
+        admin::upsert_model(&h.db.owner, h.tenant, "fast", p, "up")
+            .await
+            .unwrap();
+        // Routes are cached for 50 ms here.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let r = h.chat("fast", "hi", stream).send().await.unwrap();
+        let r = r.text().await.unwrap();
+        // A translated stream breaks inside the translation, where the caller
+        // is told only that it broke.
+        let want = if stream && kind == "anthropic" {
+            "failed mid-stream"
+        } else {
+            "larger than this gateway accepts"
+        };
+        assert!(
+            r.contains(want),
+            "{kind} stream={stream}: {}",
+            &r[..r.len().min(300)]
+        );
+    }
+    h.finish().await;
+}
+
 /// Two requests of one session at once: the second opens the session, then the
 /// first checks a hostile message, then the second learns that the message was
 /// checked. It must learn what was found as well.
@@ -5663,6 +5751,51 @@ async fn callers_without_a_key_cannot_take_the_places_of_those_with_one() {
     let mut s = start("").await;
     s.write_all(b"{}").await.unwrap();
     assert!(answer(s).await.starts_with("HTTP/1.1 401"), "free again");
+    h.finish().await;
+}
+
+/// Some routes read the body before they look at the key. Without a valid one
+/// only a little of it is kept, and the answer is still that the key is wrong.
+#[tokio::test]
+async fn a_large_body_without_a_valid_key_is_not_read() {
+    let h = harness!();
+    let big = format!("[{}0]", "{\"a\":0},".repeat(120_000));
+    let send = |path: &str, key: Option<&str>, body: String| {
+        let mut r = h
+            .client
+            .post(format!("{}{path}", h.gw))
+            .header("content-type", "application/json")
+            .body(body);
+        if let Some(k) = key {
+            r = r.bearer_auth(k);
+        }
+        async move {
+            let r = r.send().await.unwrap();
+            (r.status().as_u16(), r.text().await.unwrap())
+        }
+    };
+    for path in [
+        "/console/api/oidc/login",
+        "/console/api/tools",
+        "/v1/chat/completions",
+        "/mcp",
+    ] {
+        let (status, text) = send(path, None, big.clone()).await;
+        assert_eq!(status, 401, "{path}: {text}");
+        assert!(text.contains("Missing API key"), "{path}: {text}");
+        let (status, text) = send(path, Some("fwk_wrong"), big.clone()).await;
+        assert_eq!(status, 401, "{path}: {text}");
+        assert!(text.contains("Invalid API key"), "{path}: {text}");
+    }
+    // A sign-in is read, and one with a valid key may send more.
+    let sign_in = json!({"tenant": "acme", "id_token": "x".repeat(8_000)}).to_string();
+    let (status, text) = send("/console/api/oidc/login", None, sign_in).await;
+    assert_eq!(status, 400, "{text}");
+    assert!(text.contains("oidc_not_configured"), "{text}");
+    let long =
+        json!({"model": "fast", "messages": [{"role": "user", "content": "word ".repeat(40_000)}]});
+    let (status, text) = send("/v1/chat/completions", Some(&h.key), long.to_string()).await;
+    assert_eq!(status, 200, "{text}");
     h.finish().await;
 }
 

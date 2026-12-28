@@ -302,6 +302,9 @@ async fn from_anthropic(
             let bytes = chunk.map_err(|e| UpstreamError::Request(e.without_url().to_string()))?;
             let mut out = String::new();
             for f in decoder.push(&bytes) {
+                if fw_schema::too_many_pieces(f.data.as_bytes()) {
+                    return Err(UpstreamError::TooLarge);
+                }
                 out.push_str(&translator.frame(&f));
             }
             if decoder.remainder().len() > max {

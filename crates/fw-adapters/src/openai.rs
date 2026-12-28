@@ -23,6 +23,12 @@ pub struct ChatRequest {
 
 impl ChatRequest {
     pub fn parse(body: &[u8]) -> Result<Self, AdapterError> {
+        if fw_schema::too_many_pieces(body) {
+            return Err(AdapterError::InvalidRequest(format!(
+                "more than {} JSON values",
+                fw_schema::MAX_JSON_PIECES
+            )));
+        }
         let raw: Value = serde_json::from_slice(body)
             .map_err(|e| AdapterError::InvalidRequest(format!("body is not JSON: {e}")))?;
         let model = raw
