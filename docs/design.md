@@ -417,7 +417,7 @@ The latency budget below is a design target to validate on the prototype; the bi
 
 **Horizontal scale**
 
-What of this is built, what was tested with two gateways, and a proposal that drops session ownership: [`high-availability.md`](high-availability.md).
+What is built and tested, and why it needs no session ownership: [`high-availability.md`](high-availability.md). How to set it up: [`several-machines.md`](several-machines.md).
 
 - Nodes keep no state except session state, which is security-critical. Each session has one owner node (consistent hashing), its events are processed in order, and budget checks reserve quota atomically with the authorization decision, so concurrent calls and retries cannot overspend.
 - Session state persists to Postgres (Redis is a later option). If a node fails, another takes ownership and reloads it. If session state is unavailable, tool calls are denied.

@@ -50,7 +50,7 @@ target/release/fw --database-url "$OWNER_URL" partitions ensure --days-ahead 2  
 | `FW_AUDIT_SIGNING_KEY` | `fw audit keygen` (prints the seed and the **public key**; pin the public key somewhere the gateway's operators cannot edit) | Signed checkpoints of the audit chain. Without it no checkpoints are written and `audit verify` cannot prove the head |
 | `FW_MASTER_KEY` | `fw mcp keygen` | Opens stored MCP server credentials and training samples. Without it a server that has a credential cannot be used |
 | `FW_UPSTREAM_KEY_<NAME>` | your provider's key | A provider's credential. The variable name **must** start with `FW_UPSTREAM_KEY_`; a provider row naming any other variable is refused |
-| `FW_NODE_ID` | choose one per running gateway | Names that gateway's audit chain. Two gateways with the same id export records twice and lose part of the metrics; the chain itself stays intact ([more](high-availability.md)) |
+| `FW_NODE_ID` | choose one per running gateway | Names that gateway and its audit chain. Keep it when you replace the machine. A gateway that finds its name in use, also by a proxy, does not start |
 
 All of these are read from the process environment. Keep them in your secret manager and inject them at
 start; there is no KMS integration, but the master key can be rotated with `fw keys rotate --tenant
@@ -83,14 +83,16 @@ target/release/fw-gateway
 ```
 
 The full variable list is in the README ("Configuration (gateway)"). Run it under a supervisor.
-`SIGTERM` is a clean stop: the gateway drains the event queue, writes the audit queue, and signs a final
-checkpoint. (Before M9 it hung at this step and needed `SIGKILL`; that bug was found by the backup drill
-and fixed.)
+`SIGTERM` is a clean stop: the gateway answers 503 on `/readyz` and goes on serving for 5 seconds
+(`FW_DRAIN_SECS`), finishes the requests in progress (at most 30 seconds, `FW_SHUTDOWN_TIMEOUT_SECS`), writes
+what is queued, and signs a final checkpoint. Let the supervisor wait 50 seconds before it kills it. Ctrl-C skips
+the first 5 seconds.
 
-Check it:
+Check it (`/healthz` says that the process runs, `/readyz` that it can serve: 503 when the database is away or
+audit records cannot be written):
 
 ```sh
-curl -fs http://127.0.0.1:8080/healthz
+curl -fs http://127.0.0.1:8080/readyz
 curl -s http://127.0.0.1:8080/v1/chat/completions -H "Authorization: Bearer $KEY" \
   -H 'content-type: application/json' -d '{"model":"demo-fast","messages":[{"role":"user","content":"hello"}]}'
 target/release/fw --database-url "$OWNER_URL" audit verify --tenant demo --public-key <pinned public key>
@@ -256,6 +258,10 @@ docker compose -f deploy/docker-compose.yml --env-file .env config gateway
 (It prints the passwords and keys as well.) For metrics, set `FW_METRICS_LISTEN=0.0.0.0:9464` and
 `FW_METRICS_TOKEN`: a scraper in the same Compose network reaches `http://gateway:9464/metrics`. For one on
 the host, add `- "127.0.0.1:9464:9464"` to the gateway's `ports`.
+
+**A Postgres of your own**, such as a managed service, instead of the bundled one: add
+`-f deploy/docker-compose.external-db.yml` and set two addresses in `.env`. That is also the way to run gateways on
+several machines: [`several-machines.md`](several-machines.md).
 
 **After a crash or a reboot** every service comes back by itself, unless you stopped it. For a reboot, Docker
 itself must start with the machine. On most Linux installations it does; to make sure:

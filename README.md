@@ -218,7 +218,8 @@ The full crate map is under [Layout](#layout). Design rationale, threat model an
 |---|---|
 | Install, secrets, TLS, reverse proxy | [`docs/install.md`](docs/install.md) |
 | Run an injection model on a CPU, or collect text for one of your own | [`docs/cpu-classifier.md`](docs/cpu-classifier.md) |
-| Run several gateways (draft) | [`docs/high-availability.md`](docs/high-availability.md) |
+| Run it on several machines, with an external database | [`docs/several-machines.md`](docs/several-machines.md) |
+| Redundancy and scale-out: design, limits, what is left to build | [`docs/high-availability.md`](docs/high-availability.md) |
 | Upgrade, back up and restore | [`docs/upgrade.md`](docs/upgrade.md), [`docs/backup-restore.md`](docs/backup-restore.md) |
 | Stop everything at once | [`docs/kill-switch.md`](docs/kill-switch.md) |
 | Hold models to their instructions | [`docs/defiance-guard.md`](docs/defiance-guard.md) |
@@ -346,8 +347,11 @@ gateway's `environment` block in `deploy/docker-compose.yml` lists the ones that
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DATABASE_URL` | required | Connect as the restricted app role, not the owner |
-| `FW_DB_MAX_CONNECTIONS` | `16` | Database connections of one gateway |
+| `DATABASE_URL` | required | Connect as the restricted app role, not the owner. For a database on another machine add `sslmode=verify-full` ([more](docs/several-machines.md#encryption)) |
+| `FW_DB_MAX_CONNECTIONS` | `16` | Database connections of one gateway, at least 8. Four of them are for listening to changes and for its sign of life |
+| `FW_DB_TIMEOUT_MS` | `5000` | How long to wait for a database connection, and for each statement. After that the connection counts as dead and is replaced |
+| `FW_DRAIN_SECS` | `5` | After `SIGTERM`, how long to go on serving while `/readyz` answers 503, so that load balancers send new requests elsewhere. Not after Ctrl-C |
+| `FW_SHUTDOWN_TIMEOUT_SECS` | `30` | After that, how long the requests in progress have to finish. Then up to 10 seconds to write what is queued |
 | `FW_LISTEN` | `0.0.0.0:8080` | Bind address |
 | `FW_DECISION_DEADLINE_MS` | `3000`; with a classifier at least its timeout plus 2 s | Hard deadline for one firewall decision. Set it longer than `FW_CLASSIFIER_TIMEOUT_MS`; the gateway warns at start when it is not. A tenant's own classifier limit extends it to that limit plus 2 s |
 | `FW_FAIL_OPEN_TEXT` | `false` | Allow plain text if the firewall itself fails (tool calls and tool results never fail open: a request that goes on with a message it could not check is refused every tool call) |
@@ -387,7 +391,7 @@ gateway's `environment` block in `deploy/docker-compose.yml` lists the ones that
 | `FW_NOTIFY_POLL_SECS` / `FW_NOTIFY_MAX_ATTEMPTS` / `FW_NOTIFY_TIMEOUT_SECS` | `10` / `6` / `10` | Outbox retry interval, attempts before a notice is given up, time for one delivery |
 | `FW_NOTIFY_ARGS` | `true` | Put a held call's arguments in approval notices. `false`: approvers read them in the console |
 | `FW_APPROVAL_SWEEP_SECS` | `30` | How often past-deadline approvals are marked expired |
-| `FW_NODE_ID` | `$HOSTNAME`, else `node-1` | Names this gateway's audit chain. Give each running gateway its own |
+| `FW_NODE_ID` | `$HOSTNAME`, else `node-1` | Names this gateway and its audit chain. Each running gateway needs its own: one that finds its name in use does not start |
 | `FW_AUDIT_SIGNING_KEY` | none | Checkpoint signing seed (`fw audit keygen`). Without it, no checkpoints are written |
 | `FW_AUDIT_CHECKPOINT_SECS` | `60` | How often chain heads are signed |
 | `FW_AUDIT_QUEUE` | `8192` | Queue for non-consequential records; a full queue drops and counts |

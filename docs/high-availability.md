@@ -1,19 +1,27 @@
-# Redundancy and scale-out (draft)
+# Redundancy and scale-out
 
-2026-12-28 · a proposal. The behavior under "What works today" and "What breaks" was tested on this date
-with two gateways and one Postgres; everything under "Build order" is not built.
+2026-12-28 · step 1 of the build order is built, the other steps are not. How to set it up:
+[`several-machines.md`](several-machines.md).
 
 ## In short
 
-- **Several gateways on one database already work.** They share sessions, budgets, approvals, the kill
-  switch and policy. If one dies, the others go on.
+- **Several gateways on one database work.** They share sessions, budgets, approvals, the kill switch and policy. If
+  one dies, the others go on. The failure of a machine, updates and a database failover were tested with two gateways
+  behind a load balancer ([results](several-machines.md#5-what-happens-when-something-fails)).
 - **Postgres is the single point of failure**, and it stays the only place that holds state. Redundancy
   therefore means: two or more gateways, a load balancer, and Postgres with standbys that confirm every commit.
-- **A gateway does not recover well when the database fails over.** It stays safe, but it can go on refusing
-  tool calls until someone restarts it. This has to be fixed first (step 1).
+- **After a database failover the gateways recover by themselves**, within seconds.
 - **Scaling out is mainly about CPU for the injection model.** One gateway with 4 cores reads about 8 short
   messages a second ([measured](cpu-classifier.md#how-fast-it-is)); each further gateway brings its own copy
   of the model and adds that much again.
+
+## Decisions
+
+| Question | Decided |
+|---|---|
+| What must it survive? | The loss of a machine: layout C below, with gateways on two or more machines |
+| Who runs Postgres? | Somebody else, such as a managed service. Its failover is not our job; coping with it is |
+| Bundled Postgres | Stays the default for one machine; an external one is optional |
 
 ## Goals
 
@@ -25,7 +33,7 @@ with two gateways and one Postgres; everything under "Build order" is not built.
 
 Not a goal: one installation spread over several regions that all accept writes. See "What we would not build".
 
-## What works today
+## What is shared
 
 | What | How it is shared | Tested |
 |---|---|---|
@@ -37,6 +45,7 @@ Not a goal: one installation spread over several regions that all accept writes.
 | Approvals, their notices and expiry | rows claimed one by one | from the code |
 | Tenant exports (`fw export`) | leases; a stopped gateway's records are sent by the others | 1,200 records from two gateways, none sent twice |
 | Audit log | one chain per gateway | gateway killed under load: its chain still verifies |
+| A name | one row per running process; a second one with the same name does not start | two gateways started with one name; one killed and started again |
 | A gateway dies | nothing is kept only in its memory that a decision needs | killed with `kill -9` under load: 268 of 268 requests to the other one succeeded |
 
 Requests in progress on the gateway that dies are lost, and the client has to send them again. So are its
@@ -45,35 +54,35 @@ queued records of ordinary events; records of calls with side effects are commit
 A client does not have to stay with one gateway, so the load balancer can spread requests freely. The one
 exception is problem 10.
 
-The egress proxy (`fw-proxy`) keeps its state in the same database, but was not part of this test. A tunnel
-that is open ends with the process that holds it.
+The egress proxy (`fw-proxy`) keeps its state in the same database and registers its name in the same way, but two
+of them behind a load balancer were not tested. A tunnel that is open ends with the process that holds it.
 
-## What breaks
+## What broke, and what still does
 
-Ordered by how much it matters.
+Found by testing two gateways before step 1.
 
-| # | Problem | What happens |
+| # | Problem | Now |
 |---|---|---|
-| 1 | **No time limit on database queries.** If the database machine disappears without closing its connections, a query in progress waits for an answer that never comes. | Tested by cutting the connection for 5 s and then offering a working database again. Requests waited up to 30 s, also well after the database was back. If the audit writer was in the middle of a commit, **that gateway refused every call with side effects from then on** (`audit_unavailable`). It had not recovered when the test ended after 78 s, and nothing in the code would end the wait. |
-| 2 | **`/readyz` only asks whether the database answers `SELECT 1`.** | In the case above it said "ready" while the gateway refused calls, so a load balancer would keep sending traffic to it. While the database is dark, the check itself hangs. |
-| 3 | **Two gateways with the same `FW_NODE_ID` are not noticed.** The Compose file gives its gateway the name `gateway-1`, so a copy of it on a second machine has the same one unless someone changes it. | Tested: 976 of 1,200 records were exported twice, and only 100 of 200 requests appeared in the metrics. The audit chain itself stayed intact. |
-| 4 | **A stopping gateway closes its door at once.** It finishes the requests in progress, but does not first tell the load balancer, and waits for them without a limit. | Some new connections are refused during every update. Docker kills a container 10 s after asking it to stop, by default; queued records are then lost. |
-| 5 | **Notifications can be missed when the connection breaks quietly.** The policy and kill switch listeners reconnect without reading what they missed. | Bounded by the safety nets: 3.8 s for a block in the test (5 s at most by default), up to 30 s for a policy. `FW_AUTH_CACHE_TTL_SECS` lengthens the first. |
-| 6 | **Every audit commit sends a notification for the live view.** Postgres lets only one such commit finish at a time, in the whole database server. | Adding gateways does not add audit commits. See "Where the limits are". |
-| 7 | **A commit whose answer was lost is tried again.** | The same decision can be in the chain twice. Harmless for security, wrong for counting. From the code, not tested. |
-| 8 | **Limits count per gateway**: wrong API keys per address, requests at once, failing providers. | With N gateways the first two are N times as high. |
-| 9 | **The export set by environment variables** sends only its own gateway's records. | The last records of a gateway that never returns are not sent. Use `fw export` instead. |
-| 10 | **Each gateway has its own connection to a tool server.** | A tool server that remembers something between calls, such as an open browser page, may get the first call from one gateway and the next from another. Most tool servers do not. From the code, not tested. |
+| 1 | **No time limit on database queries.** When the database machine disappeared, requests waited up to 30 s, and an audit writer caught in a commit never recovered: that gateway refused every call with side effects until it was restarted. | Fixed. Every statement, commit and wait for a connection has a limit of 5 s, and dead connections are replaced |
+| 2 | **`/readyz` said "ready"** while the gateway refused calls, and hung while the database was dark. | Fixed. It answers from what the gateway already knows |
+| 3 | **Two gateways with the same `FW_NODE_ID` were not noticed.** 976 of 1,200 records were exported twice, and only 100 of 200 requests were counted. | Fixed. The second one does not start |
+| 4 | **A stopping gateway closed its door at once**, and waited for requests without a limit. | Fixed. It first says "not ready" and goes on serving; then it has a limit |
+| 5 | **Notifications could be missed when the connection broke quietly**: up to 5 s late for a block, 30 s for a policy. | Fixed. A listener notices within about 10 s, and reads again what it may have missed |
+| 6 | **Every audit commit sent a notification for the live view.** Postgres lets only one such commit finish at a time, in the whole server. | Fixed. Notices go out separately, at most 4 a second per gateway |
+| 7 | **A commit whose answer was lost was tried again**, so a decision could be in the chain twice. | Fixed. The writer first looks whether it arrived |
+| 8 | **Limits count per gateway**: wrong API keys per address, requests at once, failing providers. | Open. With N gateways the first two are N times as high |
+| 9 | **The export set by environment variables** sends only its own gateway's records. The last records of a gateway that never returns are not sent. | Open. Use `fw export` instead |
+| 10 | **Each gateway has its own connection to a tool server.** One that remembers something between calls, such as an open browser page, may get the first call from one gateway and the next from another. Most do not. | Open (step 2). From the code, not tested |
 
 ## Layouts
 
-**A. One machine (today).** One gateway, one Postgres. Services restart by themselves. Right for a pilot and
+**A. One machine.** One gateway, one Postgres. Services restart by themselves. Right for a pilot and
 for the 8 GB machine.
 
 **B. Two gateways on one machine.** Survives a crash of a gateway and allows updates without interruption. It
 does not survive the loss of the machine, and the two share its CPU, so it is not faster.
 
-**C. Redundant.** The target.
+**C. Redundant.** What we aim for, and what the [guide](several-machines.md) sets up.
 
 ```
                  agents
@@ -118,8 +127,7 @@ and a destination that overwrites by number loses the old ones.
   whenever the standby is away.
 - Set it to refuse a failover that could lose data. Then losing two of three servers stops the firewall, which
   is the answer goal 3 asks for.
-- During the failover, all gateways refuse. The agents wait for as long as the database takes, plus the time
-  that step 1 below is meant to shorten.
+- During the failover, all gateways refuse. The agents wait for as long as the database takes, plus a few seconds.
 - If data was lost after all (a forced failover, or a restored backup): give every gateway a new name before it
   starts. Old and new records then cannot share a number.
 
@@ -152,56 +160,50 @@ messages a second. Three gateways on three such machines read about 24. Without 
 far away. Plan so that the load still fits when one gateway is missing.
 
 **2. Then database connections.** One gateway holds up to 16, and Postgres allows 100 by default: that is
-about five gateways. Raise Postgres's limit first. A pooler such as PgBouncer
+about five gateways, with room for commands. Raise Postgres's limit first. A pooler such as PgBouncer
 [cannot pass on `LISTEN`](https://www.pgbouncer.org/features.html) in the mode that saves connections, so the
-three listeners of each gateway would need a second, direct address.
+four connections that each gateway keeps for itself would need a second, direct address.
 
 **3. Then audit commits.** Each gateway writes its records in groups, one group at a time, with one commit per
-tenant in the group. The notification for the live view makes the groups of all gateways queue behind each
-other, and the queue also waits for the standby:
+tenant in the group. A notification for the live view used to be part of that commit. It made the groups of all
+gateways queue behind each other, and the queue also waited for the standby. That is why it was moved out:
 
-| Commits a second, 32 writers at once | without the notification | with it (today) |
+| Commits a second, 32 writers at once | without the notification (now) | with it (before) |
 |---|---|---|
 | no standby | 6,900 | 3,400 |
 | standby on the same machine | 6,600 | 1,600 |
 | standby that answers after 2 ms | 4,600 | **320** |
 
 Measured with `pgbench` on Postgres 16, 4 seconds each, with a transaction like the audit writer's, on a fast
-disk; read the ratios, not the absolute numbers. Because records travel in groups, 320 commits are not 320 tool
-calls: for one tenant this is no limit in practice. It becomes one with many tenants active at once. With 50
-tenants on 4 gateways, one round is up to 200 commits, or about 0.6 s that a tool call waits.
-[Others have hit the same lock](https://recall.ai/blog/postgres-listen-notify-does-not-scale).
+disk; read the ratios, not the absolute numbers. Records travel in groups, so a commit can hold many tool calls. What
+is left is one commit per tenant and group: with many tenants active at once, a gateway writes them one after the
+other. [Others have hit the same lock](https://recall.ai/blog/postgres-listen-notify-does-not-scale).
 
 One request costs the database about 4 transactions for a chat message and 9 for a tool call (measured, reads
 included).
 
 ## Build order
 
-**Step 1: recover without help.** Worth it even for one gateway on one machine.
+**Step 1: recover without help. Built.** Problems 1 to 7 above. These run as automated tests:
 
-- Time limits on everything that waits for the database: a few seconds to get a connection, a limit on every
-  query, and one on the audit commit, after which the connection is thrown away.
-- Before a commit is tried again, check whether the first try arrived (problem 7).
-- `/readyz` answers within a second. It says "not ready" when the audit writer has not been able to commit, and
-  while the gateway is stopping.
-- On stop: say "not ready" first, go on serving for a few seconds, then finish what is in progress, with a
-  limit. Set Compose's `stop_grace_period` to match.
-- A gateway registers its name in the database and refuses to start while another live one uses it. Export
-  leases belong to the running process, not to the name.
-- The listeners read again what they may have missed after every reconnect.
-- The live view's notification leaves the audit commit: at most a few a second per gateway, sent separately.
+- The database goes dark in the middle of an audit commit, and the writer goes on within seconds after a new primary
+  answers, with every record in the chain once (`fw-audit/tests/outage.rs`).
+- Two gateways work again within 10 s, and everyone gets an answer while the database is away
+  (`fw-gateway/tests/failover.rs`).
+- Of two gateways with one name, the second does not run; a killed one frees its name.
+- Two gateways behind a load balancer are stopped and started one after the other: no request is lost.
+- After a network outage, transactions that the old connections left behind do not block the new ones for long
+  (`fw-store/tests/outage.rs`).
 
-*Done when* these run as automated tests: the database goes dark in the middle of an audit commit and every
-gateway works again within 10 s after a new primary answers; two gateways with one name cannot both run;
-stopping a gateway behind a load balancer loses no request; the live view no longer limits audit commits.
+An external database is optional: `deploy/docker-compose.external-db.yml`. All tests also passed with an owner
+that is not a superuser and over verified TLS (without TLS for those that cut the connection).
 
-**Step 2: two gateways, ready to use.** Layout B as a Compose file with a load balancer, a guide, and a test
-in CI that kills and updates gateways under load. Calls of one session to a tool server marked as "keeps state"
+**Step 2: the rest for several gateways.** Calls of one session to a tool server marked as "keeps state"
 go to the same gateway, or such servers are named as unsupported. A rule for database changes: the previous release must be
 able to run on the new schema, checked in CI, so that gateways can be updated one after the other.
 
-**Step 3: the database.** Layout C with a managed service, and one with three servers of our own; a failover
-drill like the [backup drill](backup-restore.md) with the measured time; monitoring for a missing standby.
+**Step 3: the database.** A failover drill with a real managed service, like the
+[backup drill](backup-restore.md), with the measured time. Three servers of our own only if somebody needs them.
 
 **Step 4: Kubernetes, if someone needs it.** A chart with a StatefulSet, a job for database changes, a rule
 that keeps at least one gateway running, and scaling on CPU.
@@ -221,8 +223,6 @@ direct address for the listeners, a read copy for the console, cells.
 
 ## Open decisions
 
-1. **What must we survive?** A crashed gateway (layout B) or a lost machine (layout C)?
-2. **Who runs Postgres?** Recommended: a managed service, unless the data must stay on our own machines.
-3. **No standby answers: stop or go on?** Recommended: stop. The alternative is to go on and risk losing the
-   last records if the primary fails too.
-4. **Is Kubernetes needed** by a first user, or is Compose enough?
+1. **No standby answers: stop or go on?** Recommended: stop. The alternative is to go on and risk losing the
+   last records if the primary fails too. It is a setting of the database.
+2. **Is Kubernetes needed** by a first user, or is Compose enough?
