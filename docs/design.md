@@ -417,6 +417,8 @@ The latency budget below is a design target to validate on the prototype; the bi
 
 **Horizontal scale**
 
+What of this is built, what was tested with two gateways, and a proposal that drops session ownership: [`high-availability.md`](high-availability.md).
+
 - Nodes keep no state except session state, which is security-critical. Each session has one owner node (consistent hashing), its events are processed in order, and budget checks reserve quota atomically with the authorization decision, so concurrent calls and retries cannot overspend.
 - Session state persists to Postgres (Redis is a later option). If a node fails, another takes ownership and reloads it. If session state is unavailable, tool calls are denied.
 - The control plane pushes signed policy and model bundles; nodes hot-swap them atomically with no restart.

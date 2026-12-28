@@ -50,7 +50,7 @@ target/release/fw --database-url "$OWNER_URL" partitions ensure --days-ahead 2  
 | `FW_AUDIT_SIGNING_KEY` | `fw audit keygen` (prints the seed and the **public key**; pin the public key somewhere the gateway's operators cannot edit) | Signed checkpoints of the audit chain. Without it no checkpoints are written and `audit verify` cannot prove the head |
 | `FW_MASTER_KEY` | `fw mcp keygen` | Opens stored MCP server credentials and training samples. Without it a server that has a credential cannot be used |
 | `FW_UPSTREAM_KEY_<NAME>` | your provider's key | A provider's credential. The variable name **must** start with `FW_UPSTREAM_KEY_`; a provider row naming any other variable is refused |
-| `FW_NODE_ID` | choose one per running gateway | Names that gateway's audit chain. Two gateways with the same id would corrupt each other's chain |
+| `FW_NODE_ID` | choose one per running gateway | Names that gateway's audit chain. Two gateways with the same id export records twice and lose part of the metrics; the chain itself stays intact ([more](high-availability.md)) |
 
 All of these are read from the process environment. Keep them in your secret manager and inject them at
 start; there is no KMS integration, but the master key can be rotated with `fw keys rotate --tenant

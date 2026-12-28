@@ -218,6 +218,7 @@ The full crate map is under [Layout](#layout). Design rationale, threat model an
 |---|---|
 | Install, secrets, TLS, reverse proxy | [`docs/install.md`](docs/install.md) |
 | Run an injection model on a CPU, or collect text for one of your own | [`docs/cpu-classifier.md`](docs/cpu-classifier.md) |
+| Run several gateways (draft) | [`docs/high-availability.md`](docs/high-availability.md) |
 | Upgrade, back up and restore | [`docs/upgrade.md`](docs/upgrade.md), [`docs/backup-restore.md`](docs/backup-restore.md) |
 | Stop everything at once | [`docs/kill-switch.md`](docs/kill-switch.md) |
 | Hold models to their instructions | [`docs/defiance-guard.md`](docs/defiance-guard.md) |
