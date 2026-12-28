@@ -1,6 +1,8 @@
 //! Several gateway processes on one database: stopped, killed, started twice,
 //! and with the database gone. These run the real program.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

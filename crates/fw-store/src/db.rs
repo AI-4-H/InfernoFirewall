@@ -331,7 +331,7 @@ impl Conn {
     fn split(&mut self) -> (Option<&mut PgConnection>, &mut bool, Duration) {
         let conn = match self.dead {
             true => None,
-            false => self.conn.as_mut().map(|c| &mut **c),
+            false => self.conn.as_deref_mut(),
         };
         (conn, &mut self.dead, self.limit)
     }

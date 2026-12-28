@@ -1,6 +1,8 @@
 //! The database goes away without a word and comes back: what waits for it must
 //! end, and what comes after must work.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::time::{Duration, Instant};
 
 use fw_store::listen::{Heard, Listener};

@@ -1,5 +1,7 @@
 //! The audit writer while the database goes away and comes back.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::time::{Duration, Instant};
 
 use fw_audit::verify::{verify, VerifyOptions};
