@@ -773,6 +773,70 @@ async fn background_recorder_drains_on_shutdown() {
     db.cleanup().await;
 }
 
+/// Events are written many at a time: in order per session and tenant, and one
+/// that the database refuses does not take the others with it.
+#[tokio::test]
+async fn the_recorder_writes_batches_in_order() {
+    let db = db!();
+    let (t, p, _) = seed_catalog(&db).await;
+    let t2 = admin::create_tenant(&db.owner, "other").await.unwrap();
+    let p2 = admin::create_principal(&db.owner, t2, "user", "u", &[])
+        .await
+        .unwrap();
+    for t in [t, t2] {
+        sqlx::query("INSERT INTO session_log_settings (tenant_id, keep, changed_by) VALUES ($1, 'full', 'test')")
+            .bind(t)
+            .execute(&db.owner)
+            .await
+            .unwrap();
+    }
+    let (rec, handle) = fw_store::EventRecorder::spawn(db.app.clone(), 1024);
+    for i in 0..400 {
+        let (t, p) = if i % 4 == 0 { (t2, p2) } else { (t, p) };
+        let text = match i {
+            // Postgres cannot store this character.
+            201 => "bad \0".to_string(),
+            // More than one batch holds.
+            300..=302 => format!("{i} {}", "x".repeat(3 << 20)),
+            _ => format!("{i} "),
+        };
+        rec.record(Event::ModelText {
+            meta: meta(t, p, ["a", "b", "c"][i % 3]),
+            text,
+        });
+    }
+    let stats = rec.clone();
+    rec.close();
+    handle.await.unwrap();
+    let n = |a: &std::sync::atomic::AtomicU64| a.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(
+        (
+            n(&stats.stats().recorded),
+            n(&stats.stats().failed),
+            n(&stats.stats().dropped)
+        ),
+        (399, 1, 0)
+    );
+    let rows: Vec<(Uuid, String, i64, i32)> = sqlx::query_as(
+        "SELECT tenant_id, session_id, seq, split_part(payload->>'text', ' ', 1)::int
+           FROM session_events ORDER BY 1, 2, 3",
+    )
+    .fetch_all(&db.owner)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 399);
+    for w in rows.windows(2) {
+        let ((t1, s1, n1, i1), (t2, s2, n2, i2)) = (&w[0], &w[1]);
+        if (t1, s1) == (t2, s2) {
+            assert_eq!(*n2, n1 + 1);
+            assert!(i2 > i1, "{i1} before {i2}");
+        } else {
+            assert_eq!(*n2, 1);
+        }
+    }
+    db.cleanup().await;
+}
+
 /// The gateway keeps a recorder clone in its state for its whole life, so the
 /// channel never closes by itself; `close` must still let the writer drain and
 /// end (a missing close made SIGTERM hang until SIGKILL).
@@ -3697,5 +3761,26 @@ async fn checked_messages_are_remembered_with_their_facts() {
         .unwrap()
         .marks
         .is_empty());
+    db.cleanup().await;
+}
+
+/// Several machines on one database prepare it when they start.
+#[tokio::test]
+async fn several_machines_can_prepare_the_database_at_once() {
+    let db = db!();
+    let role = format!("fw_t_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    let one = || async {
+        fw_store::migrate(&db.owner).await?;
+        admin::ensure_app_login(&db.owner, &role, "a'b").await?;
+        admin::ensure_partitions(&db.owner, 9).await
+    };
+    let (a, b, c, d) = tokio::join!(one(), one(), one(), one());
+    for r in [a, b, c, d] {
+        r.unwrap();
+    }
+    sqlx::query(&format!("DROP ROLE {role}"))
+        .execute(&db.owner)
+        .await
+        .unwrap();
     db.cleanup().await;
 }

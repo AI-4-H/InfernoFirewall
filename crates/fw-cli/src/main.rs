@@ -392,14 +392,7 @@ async fn main() -> Result<()> {
         },
         Command::Partitions { command } => match command {
             PartitionCommand::Ensure { days_ahead } => {
-                sqlx::query("SELECT fw_ensure_decisions_partitions($1)")
-                    .bind(days_ahead)
-                    .execute(&pool)
-                    .await?;
-                sqlx::query("SELECT fw_ensure_usage_partitions($1)")
-                    .bind(days_ahead)
-                    .execute(&pool)
-                    .await?;
+                admin::ensure_partitions(&pool, days_ahead).await?;
                 println!("partitions ensured through {days_ahead} day(s) ahead");
             }
             PartitionCommand::Detach {

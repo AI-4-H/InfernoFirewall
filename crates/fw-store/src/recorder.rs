@@ -8,6 +8,7 @@
 //! The durable, hash-chained audit write that gates consequential actions
 //! arrives with M7.
 
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -23,6 +24,10 @@ use crate::{tenant_tx, PgPool, Result, TtlCache};
 
 /// How long a tenant's log settings are reused.
 const SETTINGS_TTL: Duration = Duration::from_secs(5);
+/// Events written in one transaction, at most.
+const BATCH: usize = 128;
+/// And the text in it, unless a single event has more.
+const BATCH_BYTES: usize = 4 << 20;
 
 #[derive(Debug, Default)]
 pub struct RecorderStats {
@@ -54,27 +59,34 @@ impl EventRecorder {
         let worker_redactor = redactor.clone();
         let handle = tokio::spawn(async move {
             let settings: TtlCache<Uuid, Settings> = TtlCache::new(SETTINGS_TTL, 10_000);
+            let mut events = Vec::with_capacity(BATCH);
             loop {
-                let ev = tokio::select! {
-                    ev = rx.recv() => ev,
+                tokio::select! {
+                    n = rx.recv_many(&mut events, BATCH) => if n == 0 { break },
                     // Stop taking new events, then drain what is queued.
                     () = worker_close.notified() => {
                         rx.close();
-                        rx.recv().await
+                        continue;
                     }
-                };
-                let Some(ev) = ev else { break };
-                let keep = keep(&pool, &settings, ev.meta().tenant.0).await;
-                let redactor = worker_redactor.get().map(AsRef::as_ref);
-                let payload = session_log::payload(&ev, keep, redactor).await;
-                match write_event(&pool, &ev, &payload).await {
-                    Ok(()) => {
-                        worker_stats.recorded.fetch_add(1, Ordering::Relaxed);
+                }
+                let mut ready: BTreeMap<Uuid, (usize, Vec<(Event, String)>)> = BTreeMap::new();
+                for ev in events.drain(..) {
+                    let tenant = ev.meta().tenant.0;
+                    let keep = keep(&pool, &settings, tenant).await;
+                    let redactor = worker_redactor.get().map(AsRef::as_ref);
+                    let payload = session_log::payload(&ev, keep, redactor).await;
+                    let payload = payload.to_string();
+                    let (bytes, batch) = ready.entry(tenant).or_default();
+                    if *bytes + payload.len() > BATCH_BYTES && !batch.is_empty() {
+                        record(&pool, tenant, batch, &worker_stats).await;
+                        batch.clear();
+                        *bytes = 0;
                     }
-                    Err(e) => {
-                        worker_stats.failed.fetch_add(1, Ordering::Relaxed);
-                        tracing::warn!(error = %e, "failed to record event");
-                    }
+                    *bytes += payload.len();
+                    batch.push((ev, payload));
+                }
+                for (tenant, (_, events)) in ready {
+                    record(&pool, tenant, &events, &worker_stats).await;
                 }
             }
         });
@@ -128,43 +140,98 @@ async fn keep(pool: &PgPool, cache: &TtlCache<Uuid, Settings>, tenant: Uuid) -> 
     s.keep
 }
 
-/// Assign the next sequence number for the session and insert the event with
-/// the payload to keep for it, in one transaction so numbering is gap-free
-/// even with concurrent writers.
-pub async fn write_event(pool: &PgPool, ev: &Event, payload: &Value) -> Result<()> {
-    let meta = ev.meta();
-    let mut tx = tenant_tx(pool, meta.tenant.0).await?;
-    let row = sqlx::query(
+/// Write one tenant's events, and count what became of them.
+async fn record(pool: &PgPool, tenant: Uuid, events: &[(Event, String)], stats: &RecorderStats) {
+    let Err(e) = write_events(pool, tenant, events).await else {
+        stats
+            .recorded
+            .fetch_add(events.len() as u64, Ordering::Relaxed);
+        return;
+    };
+    if events.len() == 1 || e.is_outage() {
+        stats
+            .failed
+            .fetch_add(events.len() as u64, Ordering::Relaxed);
+        tracing::warn!(error = %e, events = events.len(), "failed to record events");
+        return;
+    }
+    // One of them cannot be stored; the others can.
+    for one in events.chunks(1) {
+        Box::pin(record(pool, tenant, one, stats)).await;
+    }
+}
+
+/// Insert events of one tenant, in their order, with the payload (JSON) to keep
+/// for each. The numbers within a session are assigned in the same transaction, so
+/// they have no gaps even with concurrent writers.
+async fn write_events(pool: &PgPool, tenant: Uuid, events: &[(Event, String)]) -> Result<()> {
+    // Sorted, so that two writers with the same sessions cannot block each other.
+    let mut sessions: BTreeMap<&str, (Uuid, i64)> = BTreeMap::new();
+    for (ev, _) in events {
+        let m = ev.meta();
+        sessions.entry(&m.session).or_insert((m.principal.0, 0)).1 += 1;
+    }
+    let mut tx = tenant_tx(pool, tenant).await?;
+    let rows = sqlx::query(
         "INSERT INTO sessions (tenant_id, id, principal_id, event_seq)
-              VALUES ($1, $2, $3, 1)
+              SELECT $1, * FROM unnest($2::text[], $3::uuid[], $4::bigint[])
          ON CONFLICT (tenant_id, id)
-           DO UPDATE SET event_seq = sessions.event_seq + 1, updated_at = now()
-           RETURNING event_seq",
+           DO UPDATE SET event_seq = sessions.event_seq + excluded.event_seq, updated_at = now()
+           RETURNING id, event_seq",
     )
-    .bind(meta.tenant.0)
-    .bind(&meta.session)
-    .bind(meta.principal.0)
-    .fetch_one(&mut *tx)
+    .bind(tenant)
+    .bind(sessions.keys().copied().collect::<Vec<_>>())
+    .bind(sessions.values().map(|s| s.0).collect::<Vec<_>>())
+    .bind(sessions.values().map(|s| s.1).collect::<Vec<_>>())
+    .fetch_all(&mut *tx)
     .await?;
-    let seq: i64 = row.get("event_seq");
+    let mut next: HashMap<String, i64> = rows
+        .iter()
+        .map(|r| {
+            let id: String = r.get("id");
+            let first = r.get::<i64, _>("event_seq") - sessions[id.as_str()].1 + 1;
+            (id, first)
+        })
+        .collect();
+    let (mut ids, mut seqs, mut kinds, mut sources, mut payloads) =
+        (vec![], vec![], vec![], vec![], vec![]);
+    for (ev, payload) in events {
+        let id = ev.meta().session.as_str();
+        let seq = next.entry(id.to_string()).or_insert(1);
+        ids.push(id);
+        seqs.push(*seq);
+        *seq += 1;
+        kinds.push(ev.kind().as_str());
+        sources.push(
+            serde_json::to_value(ev.source())?
+                .as_str()
+                .unwrap_or("unknown")
+                .to_string(),
+        );
+        payloads.push(payload.as_str());
+    }
     sqlx::query(
         "INSERT INTO session_events (tenant_id, session_id, seq, kind, source, payload)
-              VALUES ($1, $2, $3, $4, $5, $6)",
+              SELECT $1, id, seq, kind, source, payload::jsonb
+                FROM unnest($2::text[], $3::bigint[], $4::text[], $5::text[], $6::text[])
+                  AS e (id, seq, kind, source, payload)",
     )
-    .bind(meta.tenant.0)
-    .bind(&meta.session)
-    .bind(seq)
-    .bind(ev.kind().as_str())
-    .bind(
-        serde_json::to_value(ev.source())?
-            .as_str()
-            .unwrap_or("unknown"),
-    )
-    .bind(payload)
+    .bind(tenant)
+    .bind(ids)
+    .bind(seqs)
+    .bind(kinds)
+    .bind(sources)
+    .bind(payloads)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// The same for a single event.
+pub async fn write_event(pool: &PgPool, ev: &Event, payload: &Value) -> Result<()> {
+    let one = [(ev.clone(), payload.to_string())];
+    write_events(pool, ev.meta().tenant.0, &one).await
 }
 
 impl From<serde_json::Error> for crate::StoreError {

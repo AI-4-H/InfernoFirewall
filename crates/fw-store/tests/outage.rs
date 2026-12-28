@@ -137,7 +137,7 @@ async fn a_server_that_takes_no_writes_is_not_used() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(idle, "15s");
+    assert_eq!(idle, "10s");
     sqlx::query(&format!(
         "ALTER ROLE {role} IN DATABASE {name} SET default_transaction_read_only = on"
     ))
@@ -185,5 +185,49 @@ async fn a_listener_notices_a_silent_break_and_says_so() {
     assert_eq!(within(LIMIT * 5, l.next()).await, Heard::Connected);
     tell("two").await;
     assert_eq!(within(LIMIT, l.next()).await, Heard::Notice("two".into()));
+    db.cleanup().await;
+}
+
+/// After a network outage the server still has the transactions that were
+/// waiting for the same row. They must not get it one after the other and keep
+/// it, each until its time is up.
+#[tokio::test]
+async fn a_row_is_free_soon_after_a_network_outage() {
+    let db = db!();
+    for s in [
+        "CREATE TABLE hot AS SELECT 0 AS n",
+        "GRANT ALL ON hot TO PUBLIC",
+    ] {
+        sqlx::query(s).execute(&db.owner).await.unwrap();
+    }
+    let relay = db.relay().await;
+    let pool = connect_service(&db.url(&relay), 5, LIMIT).await.unwrap();
+    let update = "UPDATE hot SET n = n + 1";
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query(update).execute(&mut *holder).await.unwrap();
+    let waiting: Vec<_> = (0..3)
+        .map(|_| {
+            let pool = pool.clone();
+            tokio::spawn(async move {
+                let mut tx = pool.begin().await?;
+                sqlx::query(update).execute(&mut *tx).await?;
+                tx.commit().await
+            })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    relay.cut_network();
+    let cut = Instant::now();
+    for w in waiting {
+        let e = within(LIMIT * 3, w).await.unwrap().unwrap_err();
+        assert!(fw_store::db::is_outage(&e), "{e}");
+    }
+    within(
+        Duration::from_secs(14),
+        sqlx::query(update).execute(&db.app),
+    )
+    .await
+    .unwrap();
+    eprintln!("the row was free after {:?}", cut.elapsed());
     db.cleanup().await;
 }

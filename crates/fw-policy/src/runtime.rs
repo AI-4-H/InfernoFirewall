@@ -76,11 +76,17 @@ impl PolicyRegistry {
     /// The tenant's current engine, loading it on first use. `None` means no
     /// active bundle: callers deny everything (deny by default).
     pub async fn engine(&self, tenant: TenantId) -> Option<Arc<Engine>> {
+        self.engine_or_error(tenant).await.unwrap_or(None)
+    }
+
+    /// The same, for callers that say whether trying again can help: an error
+    /// means that nobody could look whether there is a bundle.
+    pub async fn engine_or_error(&self, tenant: TenantId) -> Result<Option<Arc<Engine>>, String> {
         if let Some(e) = self.cached(tenant) {
-            return Some(e);
+            return Ok(Some(e));
         }
-        self.reload(tenant).await;
-        self.cached(tenant)
+        self.try_reload(tenant).await?;
+        Ok(self.cached(tenant))
     }
 
     fn cached(&self, tenant: TenantId) -> Option<Arc<Engine>> {
@@ -91,25 +97,25 @@ impl PolicyRegistry {
     /// Fetch the active bundle and swap it in if it changed. A bundle that
     /// fails to compile, or a load error, leaves the previous engine serving.
     pub async fn reload(&self, tenant: TenantId) {
-        let stored = match self.loader.load_active(tenant).await {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::error!(tenant = %tenant.0, error = %e, "policy load failed; keeping previous bundle");
-                return;
-            }
-        };
+        let _ = self.try_reload(tenant).await;
+    }
+
+    async fn try_reload(&self, tenant: TenantId) -> Result<(), String> {
+        let stored = self.loader.load_active(tenant).await.inspect_err(|e| {
+            tracing::error!(tenant = %tenant.0, error = %e, "policy load failed; keeping previous bundle");
+        })?;
         let Some(stored) = stored else {
             // Deactivated: drop the engine so everything is denied.
             let mut slots = self.slots.write().unwrap_or_else(|p| p.into_inner());
             if slots.remove(&tenant).is_some() {
                 tracing::warn!(tenant = %tenant.0, "policy deactivated; denying all");
             }
-            return;
+            return Ok(());
         };
         {
             let slots = self.slots.read().unwrap_or_else(|p| p.into_inner());
             if slots.get(&tenant).is_some_and(|s| s.hash == stored.hash) {
-                return;
+                return Ok(());
             }
         }
         match Engine::from_source(&stored.source) {
@@ -128,6 +134,7 @@ impl PolicyRegistry {
                 tracing::error!(tenant = %tenant.0, hash = %stored.hash, error = %e, "active bundle does not compile; keeping previous bundle");
             }
         }
+        Ok(())
     }
 
     /// Reload every tenant seen so far (the polling safety net behind NOTIFY).

@@ -73,7 +73,7 @@ impl Claim {
     pub async fn take(pool: &PgPool, who: Process) -> Result<Self, ClaimError> {
         let claim = Self {
             pool: pool.side(BEAT_LIMIT),
-            host: std::env::var("HOSTNAME").unwrap_or_default(),
+            host: host(),
             who,
             instance: Uuid::new_v4(),
             alive: AtomicBool::new(true),
@@ -229,4 +229,14 @@ impl Claim {
             tracing::warn!(error = %e, "the name was not given back; a successor waits a moment");
         }
     }
+}
+
+/// The machine's name, for people who look for the other process.
+fn host() -> String {
+    std::env::var("HOSTNAME")
+        .ok()
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "unknown".into())
 }

@@ -24,7 +24,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use fw_metrics::{Counter, Histogram, LATENCY_BUCKETS};
-use fw_store::{alerts, tenant_tx, PgPool, StoreError};
+use fw_store::{alerts, tenant_tx, PgPool, StoreError, Tx};
 use sqlx::Row;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
@@ -435,13 +435,57 @@ impl Writer {
     }
 }
 
-const INSERT: &str = "INSERT INTO decisions (
-        tenant_id, node_id, seq, id, created_at, session_id, event_kind, facts, scores,
-        rules_fired, verdict, bundle_hash, model_hash, latency_us, prev_hash, record_hash,
-        principal_id, reason_code, reason, approval_id, stage_latency, preprocessing, client_ip)
-    VALUES ($1, $2, $3, $4,
-        fw_from_micros($5),
-        $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23::inet)";
+/// Records per statement. Postgres takes 65,535 values in one.
+const ROWS: usize = 256;
+
+/// One statement for many records: with a database on another machine, each
+/// statement costs a round trip, and tool calls wait for all of them.
+async fn insert(tx: &mut Tx, tenant: Uuid, sealed: &[(Sealed, [u8; 32])]) -> sqlx::Result<()> {
+    for rows in sealed.chunks(ROWS) {
+        let mut q = sqlx::QueryBuilder::new(
+            "INSERT INTO decisions (
+                tenant_id, node_id, seq, id, created_at, session_id, event_kind, facts, scores,
+                rules_fired, verdict, bundle_hash, model_hash, latency_us, prev_hash, record_hash,
+                principal_id, reason_code, reason, approval_id, stage_latency, preprocessing,
+                client_ip) ",
+        );
+        q.push_values(rows, |mut b, (s, hash)| {
+            let r = &s.record;
+            b.push_bind(tenant)
+                .push_bind(&s.node)
+                .push_bind(s.seq)
+                .push_bind(r.id)
+                .push("fw_from_micros(")
+                .push_bind_unseparated(s.created_us)
+                .push_unseparated(")")
+                .push_bind(&r.session_id)
+                .push_bind(&r.event_kind)
+                .push_bind(&r.facts)
+                .push_bind(&r.scores)
+                .push_bind(&r.rules_fired)
+                .push_bind(&r.verdict)
+                .push_bind(&r.bundle_hash)
+                .push_bind(&r.model_hash)
+                .push_bind(r.latency_us)
+                .push_bind(s.prev_hash.to_vec())
+                .push_bind(hash.to_vec())
+                .push_bind(r.principal)
+                .push_bind(&r.reason_code)
+                .push_bind(&r.reason)
+                .push_bind(r.approval_id)
+                .push_bind(&r.stage_latency)
+                .push_bind(&r.preprocessing)
+                .push_bind(r.client.map(|i| i.to_string()))
+                .push_unseparated("::inet");
+        });
+        // The text differs with the number of rows; one row is the common case.
+        q.build()
+            .persistent(rows.len() == 1)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
 
 /// Append `records` to the chain of `(tenant, node)` in one transaction, and
 /// return the first and last number they got. `unsure` is about an earlier try
@@ -502,53 +546,28 @@ async fn append(
         return Ok(None);
     }
     let created_us = now_micros();
-    let mut fired: Vec<alerts::Match> = Vec::new();
+    let mut fired: Vec<alerts::Match> = Vec::with_capacity(records.len());
+    let mut sealed: Vec<(Sealed, [u8; 32])> = Vec::with_capacity(records.len());
     for rec in records {
         let mut record = rec.clone();
         record.sanitize();
         seq += 1;
-        let sealed = Sealed {
+        fired.push(alerts::Match {
+            decision_id: record.id,
+            verdict: record.verdict.clone(),
+            code: record.reason_code.clone().unwrap_or_default(),
+        });
+        let next = Sealed {
             node: node.to_string(),
             seq,
             created_us,
             prev_hash: prev,
             record,
         };
-        let hash = sealed.hash();
-        let r = &sealed.record;
-        fired.push(alerts::Match {
-            decision_id: r.id,
-            verdict: r.verdict.clone(),
-            code: r.reason_code.clone().unwrap_or_default(),
-        });
-        sqlx::query(INSERT)
-            .bind(tenant)
-            .bind(node)
-            .bind(seq)
-            .bind(r.id)
-            .bind(created_us)
-            .bind(&r.session_id)
-            .bind(&r.event_kind)
-            .bind(&r.facts)
-            .bind(&r.scores)
-            .bind(&r.rules_fired)
-            .bind(&r.verdict)
-            .bind(&r.bundle_hash)
-            .bind(&r.model_hash)
-            .bind(r.latency_us)
-            .bind(prev.to_vec())
-            .bind(hash.to_vec())
-            .bind(r.principal)
-            .bind(&r.reason_code)
-            .bind(&r.reason)
-            .bind(r.approval_id)
-            .bind(&r.stage_latency)
-            .bind(&r.preprocessing)
-            .bind(r.client.map(|i| i.to_string()))
-            .execute(&mut *tx)
-            .await?;
-        prev = hash;
+        prev = next.hash();
+        sealed.push((next, prev));
     }
+    insert(&mut tx, tenant, &sealed).await?;
     sqlx::query(
         "UPDATE audit_heads SET seq = $3, head_hash = $4, updated_at = now()
           WHERE tenant_id = $1 AND node_id = $2",

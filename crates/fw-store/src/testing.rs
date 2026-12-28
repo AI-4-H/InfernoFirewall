@@ -111,11 +111,18 @@ impl TestDb {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Away {
+    No,
+    Machine,
+    Network,
+}
+
 /// A TCP relay in front of the database, to take the database away in the way
 /// a crashed machine does: connections stay open and nothing answers.
 pub struct Relay {
     pub addr: SocketAddr,
-    dark: watch::Sender<bool>,
+    away: watch::Sender<Away>,
     lose_commit: Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -126,7 +133,7 @@ impl Relay {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
         #[allow(clippy::expect_used)]
         let addr = listener.local_addr().expect("its address");
-        let (dark, sees) = watch::channel(false);
+        let (away, sees) = watch::channel(Away::No);
         let lose_commit = Arc::new(AtomicBool::new(false));
         let lose = lose_commit.clone();
         let task = tokio::spawn(async move {
@@ -137,7 +144,7 @@ impl Relay {
         });
         Self {
             addr,
-            dark,
+            away,
             lose_commit,
             task,
         }
@@ -146,12 +153,17 @@ impl Relay {
     /// The server is gone. Whoever is connected, or connects now, waits for an
     /// answer for ever, also after [`Relay::restore`].
     pub fn cut(&self) {
-        self.dark.send_replace(true);
+        self.away.send_replace(Away::Machine);
+    }
+    /// The same, but only the network is down: the server still has its
+    /// sessions and the rows they have locked.
+    pub fn cut_network(&self) {
+        self.away.send_replace(Away::Network);
     }
 
     /// There is a server again, for new connections.
     pub fn restore(&self) {
-        self.dark.send_replace(false);
+        self.away.send_replace(Away::No);
     }
 
     /// The next `COMMIT` reaches the server, and then that connection is cut.
@@ -174,12 +186,12 @@ impl Drop for Relay {
 async fn relay(
     mut client: TcpStream,
     server: String,
-    mut dark: watch::Receiver<bool>,
+    mut away: watch::Receiver<Away>,
     lose_commit: Arc<AtomicBool>,
 ) {
     // Keeps the client's side open once the server's side is dropped.
     let silent = std::future::pending::<()>;
-    if *dark.borrow_and_update() {
+    if *away.borrow_and_update() != Away::No {
         return silent().await;
     }
     let Ok(mut up) = TcpStream::connect(server).await else {
@@ -188,7 +200,7 @@ async fn relay(
     let (mut from_client, mut from_server) = (vec![0u8; 65536], vec![0u8; 65536]);
     loop {
         tokio::select! {
-            _ = dark.changed() => break,
+            _ = away.changed() => break,
             n = client.read(&mut from_client) => {
                 let Ok(n @ 1..) = n else { return };
                 let sent = &from_client[..n];
@@ -207,6 +219,8 @@ async fn relay(
             }
         }
     }
-    drop(up);
+    if *away.borrow() != Away::Network {
+        drop(up);
+    }
     silent().await
 }

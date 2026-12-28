@@ -121,6 +121,17 @@ pub async fn tenant_tx(pool: &PgPool, tenant: Uuid) -> Result<Tx> {
     Ok(tx)
 }
 
+/// Begin a transaction that waits for others doing the same `work` in this
+/// database.
+pub(crate) async fn exclusive_tx(pool: &PgPool, work: &str) -> Result<Tx> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('fw:' || $1, 0))")
+        .bind(work)
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
 /// Cheap liveness check for readiness probes.
 pub async fn ping(pool: &PgPool) -> bool {
     sqlx::query("SELECT 1").execute(pool).await.is_ok()

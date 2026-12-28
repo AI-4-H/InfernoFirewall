@@ -71,6 +71,30 @@ pub(crate) fn auth_secret(headers: &HeaderMap) -> Option<&str> {
         })
 }
 
+/// Whether a caller may use a model.
+pub struct ModelAccess {
+    /// `None` when there is no active policy, which means no.
+    pub decision: Option<fw_policy::Decision>,
+    /// The policy or the kill switch could not be read. It is still a no, but
+    /// not a final one.
+    pub unknown: bool,
+}
+
+impl ModelAccess {
+    pub fn allowed(&self) -> bool {
+        self.decision.as_ref().is_some_and(|d| d.verdict.is_allow())
+    }
+
+    /// What the caller is told after a no. Only a final one looks like a model
+    /// that does not exist: clients do not send such a request again.
+    pub fn refusal(&self, model: &str) -> ApiError {
+        match self.unknown {
+            true => ApiError::firewall_unavailable(),
+            false => ApiError::model_not_found(model),
+        }
+    }
+}
+
 /// How long `/readyz` waits for the database when it has to ask it.
 const READY_LIMIT: Duration = Duration::from_secs(1);
 /// For one statement of the console, which searches and adds up many records.
@@ -493,11 +517,7 @@ impl AppState {
             return Ok((c, None));
         }
         if let Some(fb) = routes.dlp_fallback_model.as_deref() {
-            let may = self
-                .model_decision(who, fb, Some(session))
-                .await
-                .is_some_and(|d| d.verdict.is_allow());
-            if may {
+            if self.model_access(who, fb, Some(session)).await.allowed() {
                 if let Ok(Some(fr)) =
                     fw_store::catalog::resolve_routes(&self.pool, who.tenant, fb).await
                 {
@@ -752,28 +772,31 @@ impl AppState {
         .await
     }
 
-    /// May this caller use this model? `None` when no policy is active. The
-    /// session (when known) carries the block facts, so a blocked call is
-    /// refused whatever the bundle permits.
-    pub async fn model_decision(
+    /// May this caller use this model? The session (when known) carries the
+    /// block facts, so a blocked call is refused whatever the bundle permits.
+    pub async fn model_access(
         &self,
         who: &AuthInfo,
         model: &str,
         session: Option<&str>,
-    ) -> Option<fw_policy::Decision> {
-        let engine = self.policy.engine(who.tenant).await?;
+    ) -> ModelAccess {
+        let engine = match self.policy.engine_or_error(who.tenant).await {
+            Ok(Some(engine)) => engine,
+            none => {
+                return ModelAccess {
+                    decision: None,
+                    unknown: none.is_err(),
+                }
+            }
+        };
         let mut facts = SessionFacts::default();
         if let Some(s) = session {
             facts.block_hits = self.block_hits(who, s, None, Some(model)).await;
         }
-        Some(engine.decide_model(&who.info, model, &facts))
-    }
-
-    /// May this caller use this model? No active policy means no.
-    pub async fn model_allowed(&self, who: &AuthInfo, model: &str) -> bool {
-        self.model_decision(who, model, None)
-            .await
-            .is_some_and(|d| d.verdict.is_allow())
+        ModelAccess {
+            unknown: facts.block_hits.contains(blocks::LOOKUP_FAILED),
+            decision: Some(engine.decide_model(&who.info, model, &facts)),
+        }
     }
 
     /// Authenticate the `Authorization: Bearer` header.
@@ -1024,7 +1047,11 @@ async fn list_models(
     // Only models the caller's policy lets them call are listed.
     let mut visible = Vec::with_capacity(names.len());
     for n in names {
-        if st.model_allowed(&who, &n).await {
+        let access = st.model_access(&who, &n, None).await;
+        if access.unknown {
+            return Err(ApiError::firewall_unavailable());
+        }
+        if access.allowed() {
             visible.push(n);
         }
     }

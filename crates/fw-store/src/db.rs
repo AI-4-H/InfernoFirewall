@@ -48,17 +48,28 @@ const RETURN_LIMIT: Duration = Duration::from_secs(2);
 /// What each connection of a service asks of the server. They cover the other
 /// direction: a gateway that dies must not leave its transaction, and the rows
 /// it has locked, behind for the two hours that TCP takes to notice.
-const SESSION: &[&str] = &[
-    "SET idle_in_transaction_session_timeout = '15s'",
-    // A little more than the longest limit here, so that the server also ends
-    // what this side has stopped waiting for.
-    "SET statement_timeout = '310s'",
-    "SET client_connection_check_interval = '5s'",
-    "SET tcp_keepalives_idle = 10",
-    "SET tcp_keepalives_interval = 3",
-    "SET tcp_keepalives_count = 3",
-    "SET tcp_user_timeout = '20s'",
-];
+fn session_settings(limit: Duration) -> Vec<String> {
+    let idle = (2 * limit).max(Duration::from_secs(10));
+    vec![
+        format!(
+            "SET idle_in_transaction_session_timeout = {}",
+            idle.as_millis()
+        ),
+        // Of several cut-off transactions that wait for the same row, each
+        // would otherwise get it in turn and keep it for the time above.
+        // A little less than the limit here, so that the answer still arrives
+        // and the connection stays in use.
+        format!("SET lock_timeout = {}", (limit * 9 / 10).as_millis()),
+        // A little more than the longest limit here, so that the server also
+        // ends what this side has stopped waiting for.
+        "SET statement_timeout = '310s'".into(),
+        "SET client_connection_check_interval = '5s'".into(),
+        "SET tcp_keepalives_idle = 10".into(),
+        "SET tcp_keepalives_interval = 3".into(),
+        "SET tcp_keepalives_count = 3".into(),
+        "SET tcp_user_timeout = '20s'".into(),
+    ]
+}
 
 /// A pool of connections. Cheap to clone.
 #[derive(Clone)]
@@ -115,7 +126,7 @@ fn service_options(limit: Duration) -> PgPoolOptions {
         // up the caller's whole time.
         .test_before_acquire(false)
         .before_acquire(|conn, _| Box::pin(still_there(conn)))
-        .after_connect(|conn, _| Box::pin(prepare_session(conn)))
+        .after_connect(move |conn, _| Box::pin(prepare_session(conn, limit)))
 }
 
 /// An error closes the connection, and the pool opens another one.
@@ -127,7 +138,7 @@ async fn still_there(conn: &mut PgConnection) -> sqlx::Result<bool> {
 }
 
 /// An error closes the connection, and the pool tries again until its limit.
-async fn prepare_session(conn: &mut PgConnection) -> sqlx::Result<()> {
+async fn prepare_session(conn: &mut PgConnection, limit: Duration) -> sqlx::Result<()> {
     // After a failover the old address can lead to the old server for a while.
     let read_only: bool = sqlx::query_scalar(
         "SELECT pg_is_in_recovery() OR current_setting('transaction_read_only') = 'on'",
@@ -140,12 +151,13 @@ async fn prepare_session(conn: &mut PgConnection) -> sqlx::Result<()> {
             "this database server takes no writes (a standby, or set to read-only)",
         ));
     }
-    if conn.execute(SESSION.join("; ").as_str()).await.is_ok() {
+    let settings = session_settings(limit);
+    if conn.execute(settings.join("; ").as_str()).await.is_ok() {
         return Ok(());
     }
     // A server that lacks one of them still gets the others.
-    for s in SESSION {
-        if let Err(e) = conn.execute(*s).await {
+    for s in &settings {
+        if let Err(e) = conn.execute(s.as_str()).await {
             tracing::debug!(error = %e, setting = s, "the database does not take this setting");
         }
     }
@@ -194,8 +206,10 @@ pub fn is_outage(e: &Error) -> bool {
         Error::Io(_) | Error::Tls(_) | Error::Protocol(_) | Error::PoolTimedOut => true,
         Error::Database(d) => d.code().is_some_and(|c| {
             // Connection trouble, out of resources, shutting down or starting
-            // up, a canceled statement, a deadlock, no writes here.
-            ["08", "53", "57", "40"].iter().any(|p| c.starts_with(p)) || c == "25006"
+            // up, a canceled statement, a deadlock, no writes here, a lock that
+            // somebody kept for too long.
+            ["08", "53", "57", "40"].iter().any(|p| c.starts_with(p))
+                || matches!(c.as_ref(), "25006" | "55P03")
         }),
         _ => false,
     }

@@ -236,9 +236,11 @@ async fn gateways_work_again_soon_after_a_failover() {
     for g in &gateways {
         g.until_ready(false, Duration::from_secs(8)).await;
     }
-    // Everyone gets an answer while it is away.
+    // Everyone gets an answer while it is away,
+    // and none that says the model does not exist, or that the list is empty.
     for w in waiting {
-        w.await.unwrap().unwrap();
+        let status = w.await.unwrap().unwrap().status();
+        assert!([200, 503].contains(&status.as_u16()), "{status}");
     }
     assert!(
         cut.elapsed() < Duration::from_secs(16),
