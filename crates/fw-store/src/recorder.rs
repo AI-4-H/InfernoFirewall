@@ -14,12 +14,12 @@ use std::time::Duration;
 
 use fw_schema::Event;
 use serde_json::Value;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::session_log::{self, Redact, Settings};
-use crate::{tenant_tx, Result, TtlCache};
+use crate::{tenant_tx, PgPool, Result, TtlCache};
 
 /// How long a tenant's log settings are reused.
 const SETTINGS_TTL: Duration = Duration::from_secs(5);

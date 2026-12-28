@@ -15,10 +15,10 @@ use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue};
 use axum::response::Response;
 use fw_policy::engine::ConsoleRole;
+use fw_store::listen::{Heard, Listener};
 use fw_store::PgPool;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::postgres::PgListener;
 use tokio::sync::{broadcast, Semaphore};
 use uuid::Uuid;
 
@@ -64,33 +64,16 @@ impl Feed {
     pub fn start(&self, pool: PgPool) {
         let tx = self.tx.clone();
         tokio::spawn(async move {
+            let mut decisions = Listener::new(pool, fw_audit::NOTIFY_CHANNEL);
             loop {
-                match PgListener::connect_with(&pool).await {
-                    Ok(mut l) => {
-                        if l.listen(fw_audit::NOTIFY_CHANNEL).await.is_ok() {
-                            loop {
-                                match l.try_recv().await {
-                                    Ok(Some(n)) => {
-                                        if let Some(b) = parse(n.payload()) {
-                                            let _ = tx.send(b);
-                                        }
-                                    }
-                                    // Reconnected: whatever happened meanwhile was missed.
-                                    Ok(None) => {
-                                        let _ = tx.send(Notice::Gap);
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(error = %e, "decision feed listener failed");
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Err(e) => tracing::warn!(error = %e, "decision feed cannot connect"),
+                let notice = match decisions.next().await {
+                    // Whatever happened before this was missed.
+                    Heard::Connected => Some(Notice::Gap),
+                    Heard::Notice(payload) => parse(&payload),
+                };
+                if let Some(n) = notice {
+                    let _ = tx.send(n);
                 }
-                let _ = tx.send(Notice::Gap);
-                tokio::time::sleep(Duration::from_secs(2)).await;
             }
         });
     }

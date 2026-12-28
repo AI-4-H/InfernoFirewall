@@ -313,7 +313,7 @@ async fn main() -> Result<()> {
             }
         }
         Command::MigrateUndo { target } => {
-            fw_store::MIGRATOR.undo(&pool, target).await?;
+            fw_store::MIGRATOR.undo(pool.raw(), target).await?;
             println!("reverted to version {target}");
         }
         Command::Seed {

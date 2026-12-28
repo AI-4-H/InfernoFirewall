@@ -11,13 +11,16 @@ pub mod blocks;
 pub mod cache;
 pub mod catalog;
 pub mod console;
+pub mod db;
 pub mod detect;
 pub mod exports;
 pub mod filters;
 pub mod fingerprints;
+pub mod listen;
 pub mod mcp;
 pub mod memory;
 pub use fw_netguard as netguard;
+pub mod nodes;
 pub mod observe;
 pub mod policy;
 pub mod probes;
@@ -36,11 +39,10 @@ pub mod users;
 pub use auth::{ApiKey, AuthInfo};
 pub use cache::TtlCache;
 pub use catalog::{ModelRoutes, Route};
+pub use db::{connect, connect_service, Conn, PgPool, Tx};
 pub use recorder::{EventRecorder, RecorderStats};
-pub use sqlx::PgPool;
 
-use sqlx::postgres::PgPoolOptions;
-use sqlx::{Acquire, Postgres, Transaction};
+use sqlx::Acquire;
 use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
@@ -55,13 +57,6 @@ pub enum StoreError {
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
-pub async fn connect(url: &str, max_connections: u32) -> Result<PgPool> {
-    Ok(PgPoolOptions::new()
-        .max_connections(max_connections)
-        .connect(url)
-        .await?)
-}
-
 /// Apply all pending migrations (run as the owner role, not `fw_app`).
 pub async fn migrate(pool: &PgPool) -> Result<()> {
     migrate_with_legacy_prices(pool, false).await
@@ -72,7 +67,8 @@ pub async fn migrate(pool: &PgPool) -> Result<()> {
 /// classified automatically: the explicit flag is only for an operator who
 /// has verified that all existing model/backend rates still use the old unit.
 pub async fn migrate_with_legacy_prices(pool: &PgPool, legacy_prices_per_1k: bool) -> Result<()> {
-    let mut conn = pool.acquire().await?;
+    // Without the limits: building an index on a large table takes its time.
+    let mut conn = pool.raw().acquire().await?;
     let exists: bool =
         sqlx::query_scalar("SELECT to_regclass('public._sqlx_migrations') IS NOT NULL")
             .fetch_one(&mut *conn)
@@ -116,7 +112,7 @@ pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 /// Begin a transaction scoped to one tenant: row-level security only lets the
 /// transaction see and write that tenant's rows.
-pub async fn tenant_tx(pool: &PgPool, tenant: Uuid) -> Result<Transaction<'static, Postgres>> {
+pub async fn tenant_tx(pool: &PgPool, tenant: Uuid) -> Result<Tx> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
         .bind(tenant.to_string())

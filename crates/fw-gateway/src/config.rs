@@ -38,6 +38,15 @@ pub struct Config {
     /// The session ID is the caller's to choose, so without this an agent
     /// sheds taint by naming a new one.
     pub session_carry: Duration,
+    /// How long to wait for a database connection and for each statement
+    /// (`FW_DB_TIMEOUT_MS`). After that the connection counts as dead.
+    pub db_timeout: Duration,
+    /// After a stop is asked for, how long to go on serving while `/readyz`
+    /// tells the load balancer to send no more (`FW_DRAIN_SECS`).
+    pub drain: Duration,
+    /// After that, how long the requests in progress have to finish
+    /// (`FW_SHUTDOWN_TIMEOUT_SECS`).
+    pub shutdown_timeout: Duration,
     /// How long API-key and route lookups are cached (`FW_AUTH_CACHE_TTL_SECS`).
     /// A revoked key stops working within this window.
     pub auth_cache_ttl: Duration,
@@ -231,6 +240,9 @@ impl Default for Config {
             history_check: Duration::from_secs(30),
             auth_cache_ttl: Duration::from_secs(5),
             session_carry: Duration::from_secs(3600),
+            db_timeout: fw_store::db::STATEMENT_LIMIT,
+            drain: Duration::from_secs(5),
+            shutdown_timeout: Duration::from_secs(30),
             max_body_bytes: 8 * 1024 * 1024,
             max_concurrent_requests: 256,
             request_body_timeout: Duration::from_secs(60),
@@ -295,6 +307,12 @@ impl Config {
         }
         c.database_url = required("DATABASE_URL")?;
         c.db_max_connections = num("FW_DB_MAX_CONNECTIONS", c.db_max_connections)?;
+        c.db_timeout = Duration::from_millis(num("FW_DB_TIMEOUT_MS", 5000)?);
+        if c.db_timeout < Duration::from_millis(100) {
+            return Err("FW_DB_TIMEOUT_MS: expected at least 100".into());
+        }
+        c.drain = Duration::from_secs(num("FW_DRAIN_SECS", 5)?);
+        c.shutdown_timeout = Duration::from_secs(num("FW_SHUTDOWN_TIMEOUT_SECS", 30)?);
         c.fail_open_text = flag("FW_FAIL_OPEN_TEXT", c.fail_open_text)?;
         c.steer = flag("FW_STEER", c.steer)?;
         // A revoked key works until its entry expires.

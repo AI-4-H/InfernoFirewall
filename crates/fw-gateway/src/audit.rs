@@ -504,13 +504,13 @@ pub(crate) async fn commit(st: &AppState, outcome: &mut Outcome) -> Vec<Record> 
                 "audit_unavailable",
                 "the decision could not be recorded, so the call is not run",
             );
-            // A timeout does not say the commit failed: a slow database may
+            // A lost answer does not say the commit failed: a slow database may
             // still write the "allow" record after the call was refused. Queue
             // a withdrawal behind it, so the log never shows an allowed call
             // that did not run (found by the slow-commit test in M9). When the
             // commit did fail, a withdrawal names a record that does not exist,
             // which is noise but not a lie.
-            if matches!(e, fw_audit::AuditError::Timeout) {
+            if e.may_be_written() {
                 withdraw(st, records, &why);
             }
             outcome.deny.get_or_insert(why);

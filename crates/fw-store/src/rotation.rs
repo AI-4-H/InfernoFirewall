@@ -190,7 +190,7 @@ pub async fn rotate_master_key(
 /// `aads` gives what a row's ciphertext may be bound to. It is re-sealed to the
 /// first, so rotating also moves a credential stored under an older form.
 async fn rotate_table(
-    tx: &mut sqlx::PgConnection,
+    tx: &mut crate::Conn,
     tenant: Uuid,
     t: &SealedTable<'_>,
     old: &MasterKey,

@@ -29,7 +29,7 @@ macro_rules! db {
 async fn migrations_apply_revert_and_reapply() {
     let db = db!();
     // Everything applied by TestDb::new; now undo all and redo.
-    fw_store::MIGRATOR.undo(&db.owner, 0).await.unwrap();
+    fw_store::MIGRATOR.undo(db.owner.raw(), 0).await.unwrap();
     let left: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_sqlx_migrations'",
     )

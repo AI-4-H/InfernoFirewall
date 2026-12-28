@@ -272,7 +272,7 @@ async fn assert_prices(db: &TestDb, tenant: uuid::Uuid, multiplier: f64) {
 #[tokio::test]
 async fn pre_m16_prices_are_converted_once_and_cost_is_preserved() {
     let db = db!();
-    fw_store::MIGRATOR.undo(&db.owner, 19).await.unwrap();
+    fw_store::MIGRATOR.undo(db.owner.raw(), 19).await.unwrap();
     let tenant = priced_model(&db).await;
     fw_store::migrate(&db.owner).await.unwrap();
     assert_prices(&db, tenant, 1000.0).await;
@@ -293,7 +293,7 @@ async fn pre_m16_prices_are_converted_once_and_cost_is_preserved() {
 #[tokio::test]
 async fn already_m16_prices_are_preserved_including_provider_defaults() {
     let db = db!();
-    fw_store::MIGRATOR.undo(&db.owner, 20).await.unwrap();
+    fw_store::MIGRATOR.undo(db.owner.raw(), 20).await.unwrap();
     let tenant = priced_model(&db).await;
     fw_store::console::set_provider_pricing(
         &db.app,
@@ -327,7 +327,7 @@ async fn already_m16_prices_are_preserved_including_provider_defaults() {
 #[tokio::test]
 async fn operator_can_confirm_legacy_prices_on_an_m16_database() {
     let db = db!();
-    fw_store::MIGRATOR.undo(&db.owner, 20).await.unwrap();
+    fw_store::MIGRATOR.undo(db.owner.raw(), 20).await.unwrap();
     let tenant = priced_model(&db).await;
     fw_store::migrate_with_legacy_prices(&db.owner, true)
         .await
@@ -341,7 +341,7 @@ async fn operator_can_confirm_legacy_prices_on_an_m16_database() {
 #[tokio::test]
 async fn interrupted_upgrade_keeps_the_legacy_unit_for_retry() {
     let db = db!();
-    fw_store::MIGRATOR.undo(&db.owner, 19).await.unwrap();
+    fw_store::MIGRATOR.undo(db.owner.raw(), 19).await.unwrap();
     let tenant = priced_model(&db).await;
     sqlx::raw_sql(
         "CREATE FUNCTION reject_price_conversion() RETURNS trigger LANGUAGE plpgsql AS $$

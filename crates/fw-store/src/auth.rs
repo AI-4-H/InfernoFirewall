@@ -2,9 +2,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use fw_schema::{PrincipalId, PrincipalInfo, TenantId};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
+use crate::PgPool;
 use crate::Result;
 
 pub const KEY_PREFIX: &str = "fwk_";

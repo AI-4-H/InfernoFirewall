@@ -10,6 +10,7 @@
 
 pub mod checkpoint;
 pub mod export;
+mod notice;
 pub mod record;
 pub mod replay;
 mod rows;

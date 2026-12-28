@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub use fw_metrics::rollup::{
     bounded, bucket_floor, prunes, Bucket, Hist, ModelStats, OpenBuckets, BUCKET_SECS, MAX_KEYS,
 };
+use fw_store::db::LONG_LIMIT;
 use fw_store::PgPool;
 use uuid::Uuid;
 
@@ -147,7 +148,9 @@ impl Rollups {
                 }
             };
             if prune {
-                if let Err(e) = fw_store::console::downsample_tiers(pool, tenant).await {
+                if let Err(e) =
+                    fw_store::console::downsample_tiers(&pool.patient(LONG_LIMIT), tenant).await
+                {
                     tracing::warn!(error = %e, "metrics fold failed");
                 }
             }

@@ -15,11 +15,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::{PgPool, Postgres, QueryBuilder, Row};
+use sqlx::{Postgres, QueryBuilder, Row};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-use crate::{tenant_tx, Result, StoreError};
+use crate::{tenant_tx, PgPool, Result, StoreError};
 
 /// At most this many tags on a key or a request.
 pub const MAX_TAGS: usize = 10;
@@ -836,11 +836,8 @@ pub async fn rollup(pool: &PgPool, tenant: Uuid) -> Result<i64> {
     Ok(n)
 }
 
-async fn rollup_tx(tx: &mut sqlx::Transaction<'static, Postgres>, tenant: Uuid) -> Result<i64> {
-    // The house `&mut *tx` pattern derefs a transaction value to its
-    // connection; as a reference parameter the deref stops at `Transaction`,
-    // so bind the connection once through `AsMut`.
-    let conn = tx.as_mut();
+async fn rollup_tx(tx: &mut crate::Tx, tenant: Uuid) -> Result<i64> {
+    let conn = &mut **tx;
     sqlx::query(
         "INSERT INTO usage_rollup_state (tenant_id, last_id) VALUES ($1, 0)
          ON CONFLICT (tenant_id) DO NOTHING",

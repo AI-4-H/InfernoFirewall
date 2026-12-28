@@ -11,10 +11,10 @@ use axum::http::StatusCode;
 use axum::Json;
 use fw_detect::packs;
 use fw_policy::engine::ConsoleRole;
-use fw_store::{tenant_tx, StoreError};
+use fw_store::{tenant_tx, Conn, StoreError};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::{PgConnection, Row};
+use sqlx::Row;
 
 use crate::{actor, err, ok, record, require, unavailable, ApiResult, ConsoleState};
 
@@ -51,7 +51,7 @@ pub(crate) struct EnableBody {
 /// name it, and what those decisions came to. Counts come from the decision
 /// records, not from a pack-side table: packs produce facts, decisions are
 /// the evidence.
-async fn stats(tx: &mut PgConnection, pack_id: &str) -> Value {
+async fn stats(tx: &mut Conn, pack_id: &str) -> Value {
     let row = sqlx::query(
         "SELECT count(*) AS decided,
                 count(*) FILTER (WHERE verdict = 'deny') AS denied,

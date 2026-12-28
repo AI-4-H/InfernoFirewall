@@ -10,13 +10,13 @@ use std::collections::BTreeSet;
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use fw_schema::TenantId;
 
 use crate::secrets::MasterKey;
-use crate::{tenant_tx, Result};
+use crate::{tenant_tx, PgPool, Result};
 
 pub const DEFAULT_WINDOW: usize = 40;
 

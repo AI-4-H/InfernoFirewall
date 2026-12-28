@@ -8,11 +8,11 @@
 
 use serde::Serialize;
 use serde_json::Value;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::secrets::{MasterKey, Sealed};
-use crate::{tenant_tx, Result, StoreError};
+use crate::{tenant_tx, PgPool, Result, StoreError};
 
 pub const KINDS: &[&str] = &[
     "webhook",

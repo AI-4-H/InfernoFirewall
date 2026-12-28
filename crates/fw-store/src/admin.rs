@@ -2,11 +2,11 @@
 //! owner role (not `fw_app`), so they set the tenant explicitly where a table
 //! has row-level security.
 
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::auth::ApiKey;
-use crate::{tenant_tx, Result, StoreError};
+use crate::{tenant_tx, PgPool, Result, StoreError};
 
 pub async fn create_tenant(pool: &PgPool, name: &str) -> Result<Uuid> {
     let row = sqlx::query(

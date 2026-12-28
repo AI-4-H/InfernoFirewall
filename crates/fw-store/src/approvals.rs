@@ -10,11 +10,11 @@
 //! once, however many retries race for it.
 
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::secrets::{MasterKey, Sealed};
-use crate::{tenant_tx, Result, StoreError};
+use crate::{tenant_tx, PgPool, Result, StoreError};
 
 const COLS: &str =
     "id, session_id, principal_id, requested_by, tool_name, tool_version, args_hash, args,
