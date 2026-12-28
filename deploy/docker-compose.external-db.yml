@@ -1,0 +1,43 @@
+# The stack on a Postgres that runs elsewhere, such as a managed service. Use it
+# on top of the main file; docs/several-machines.md says what the database needs.
+#
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.external-db.yml \
+#     --env-file .env up --build -d
+#
+# In .env, the owner's address (migrations, `fw`) and the gateway's:
+#
+#   FW_OWNER_DATABASE_URL=postgres://owner:...@db.example.com:5432/firewall?sslmode=verify-full
+#   FW_DATABASE_URL=postgres://fw_gateway:...@db.example.com:5432/firewall?sslmode=verify-full
+#
+# `migrate` creates the role fw_gateway with the password FW_APP_PASSWORD, so
+# the second address needs the same one. If the database's certificate is from
+# the provider's own authority, put that authority's certificate in deploy/db-ca/
+# (say ca.pem) and add `&sslrootcert=/run/db-ca/ca.pem` to both.
+
+x-owner-db: &owner-db
+  DATABASE_URL: ${FW_OWNER_DATABASE_URL:?set FW_OWNER_DATABASE_URL in .env}
+
+services:
+  # Not started: nothing asks for this profile.
+  postgres:
+    profiles: ["bundled-db"]
+
+  migrate:
+    environment: *owner-db
+    volumes: &db-ca
+      - ./db-ca:/run/db-ca:ro
+    depends_on:
+      postgres: { condition: service_healthy, required: false }
+
+  maintenance:
+    environment: *owner-db
+    volumes: *db-ca
+
+  seed:
+    environment: *owner-db
+    volumes: *db-ca
+
+  gateway:
+    environment:
+      DATABASE_URL: ${FW_DATABASE_URL:?set FW_DATABASE_URL in .env}
+    volumes: *db-ca
