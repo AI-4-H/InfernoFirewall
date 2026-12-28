@@ -1729,6 +1729,7 @@ version = "0.1.0"
 dependencies = [
  "fw-mockmcp",
  "fw-netguard",
+ "fw-schema",
  "hex",
  "reqwest",
  "serde",

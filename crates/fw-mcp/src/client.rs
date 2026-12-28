@@ -182,9 +182,13 @@ impl Client {
 
     /// The JSON-RPC message in `raw` that answers request `id`.
     fn answer(raw: &Raw, id: u64) -> Result<Value, McpError> {
+        let too_many = || McpError::Protocol("the reply has too many JSON values".into());
         let candidates: Vec<Value> = if raw.content_type.contains("text/event-stream") {
-            sse::json_events(&raw.body)
+            sse::json_events(&raw.body).ok_or_else(too_many)?
         } else {
+            if fw_schema::too_many_pieces(raw.body.as_bytes()) {
+                return Err(too_many());
+            }
             vec![serde_json::from_str(&raw.body)
                 .map_err(|_| McpError::Protocol("the reply is not JSON".into()))?]
         };

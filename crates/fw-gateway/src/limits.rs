@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -37,6 +38,10 @@ const STRANGERS_PER_ADDRESS: usize = 8;
 
 /// How long such a body may take.
 const STRANGER_BODY: Duration = Duration::from_secs(10);
+
+/// The most of such a body that is kept. A sign-in is a few kilobytes, and
+/// some routes read the body before they look at the key.
+const STRANGER_BYTES: usize = 64 * 1024;
 
 /// Keys that have not worked before, looked up at once. The others wait, and
 /// keys in use do not wait for them.
@@ -225,13 +230,17 @@ pub async fn layer(State(st): State<AppState>, req: Request, next: Next) -> Resp
     let mut limit = st.config.request_body_timeout;
     let mut refusal = None;
     let mut place = None;
+    // Set for a caller without a valid key: how it is refused, and whether its
+    // body was over the limit.
+    let mut stranger_body = None;
     if let Some(slots) = &st.limits.slots {
         let known = fw_store::auth::with_client(from, st.authenticate(req.headers())).await;
-        let stranger = known.is_err();
+        let unknown = known.err();
         refusal = crate::auth_secret(req.headers())
             .map(fw_store::auth::hash_key)
-            .zip(known.err());
-        place = Some(if stranger && !req.body().is_end_stream() {
+            .zip(unknown.clone());
+        let unknown = unknown.filter(|_| !req.body().is_end_stream());
+        place = Some(if let Some(why) = unknown {
             if limit.is_zero() || limit > STRANGER_BODY {
                 limit = STRANGER_BODY;
             }
@@ -239,6 +248,7 @@ pub async fn layer(State(st): State<AppState>, req: Request, next: Next) -> Resp
                 tracing::debug!(?from, "too many requests without a valid key; refused");
                 return no_place();
             };
+            stranger_body = Some((why, Arc::new(AtomicBool::new(false))));
             Place::Stranger { _slot: slot }
         } else {
             let Ok(slot) = slots.clone().try_acquire_owned() else {
@@ -248,12 +258,76 @@ pub async fn layer(State(st): State<AppState>, req: Request, next: Next) -> Resp
             Place::Caller { _slot: slot }
         });
     }
-    let req = req.map(|b| Body::new(Timed::new(b, limit)));
+    let req = req.map(|b| {
+        let b = match &stranger_body {
+            Some((_, over)) => Body::new(Short {
+                body: b,
+                left: STRANGER_BYTES,
+                over: over.clone(),
+            }),
+            None => b,
+        };
+        Body::new(Timed::new(b, limit))
+    });
     let served = REFUSED.scope(refusal, next.run(req));
-    let resp = fw_store::auth::with_client(from, served).await;
+    let mut resp = fw_store::auth::with_client(from, served).await;
+    if let Some((why, over)) = stranger_body {
+        // What the route made of half a body says nothing; this does.
+        if over.load(Ordering::Relaxed) {
+            resp = why.into_response();
+        }
+    }
     match place {
         Some(p) => resp.map(|b| Body::new(Held { body: b, _place: p })),
         None => resp,
+    }
+}
+
+/// The body of a caller without a valid key. What is over the limit is taken
+/// in and thrown away, not left in the connection: the caller would see it
+/// break and never read why it was refused.
+struct Short {
+    body: Body,
+    left: usize,
+    over: Arc<AtomicBool>,
+}
+
+impl HttpBody for Short {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        loop {
+            let next = std::task::ready!(Pin::new(&mut self.body).poll_frame(cx));
+            let over = self.over.load(Ordering::Relaxed);
+            match next {
+                Some(Ok(frame)) => {
+                    let size = frame.data_ref().map_or(0, Bytes::len);
+                    if !over && size <= self.left {
+                        self.left -= size;
+                        return Poll::Ready(Some(Ok(frame)));
+                    }
+                    self.over.store(true, Ordering::Relaxed);
+                }
+                None if over => {
+                    return Poll::Ready(Some(Err(axum::Error::new(std::io::Error::other(
+                        "too large for a request without a valid key",
+                    )))))
+                }
+                end => return Poll::Ready(end),
+            }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream() && !self.over.load(Ordering::Relaxed)
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
     }
 }
 
