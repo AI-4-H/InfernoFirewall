@@ -12,13 +12,13 @@
 //! signals, so a pack can never loosen the baseline.
 
 use serde_json::Value;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use fw_detect::packs::{self, Pack};
 
 use crate::policy::CHANNEL;
-use crate::{tenant_tx, Result, StoreError};
+use crate::{tenant_tx, PgPool, Result, StoreError};
 
 fn other<E: std::fmt::Display>(e: E) -> StoreError {
     StoreError::Other(e.to_string())

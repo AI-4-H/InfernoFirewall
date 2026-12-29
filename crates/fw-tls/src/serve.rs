@@ -26,6 +26,9 @@ pub struct Limits {
     pub header_timeout: Duration,
     /// Connections at once. More of them wait to be accepted.
     pub max_connections: usize,
+    /// Time for the requests in progress to finish after the stop. Then they
+    /// are cut off.
+    pub finish: Duration,
 }
 
 impl Default for Limits {
@@ -33,11 +36,13 @@ impl Default for Limits {
         Self {
             header_timeout: Duration::from_secs(150),
             max_connections: 4096,
+            finish: Duration::from_secs(30),
         }
     }
 }
 
-/// Serve `app` until `stop`, then let the requests in progress finish.
+/// Serve `app` until `stop`, then let the requests in progress finish, for as
+/// long as `limits` gives them.
 pub async fn serve(
     mut listener: Listener,
     app: axum::Router,
@@ -48,6 +53,7 @@ pub async fn serve(
     // Dropping the first tells every connection to finish; the second ends
     // when the last of them has.
     let (stopping, stopped) = watch::channel(());
+    let (cutting, cut) = watch::channel(());
     let (open, mut all_done) = mpsc::channel::<()>(1);
     let mut http = hyper::server::conn::http1::Builder::new();
     http.timer(TokioTimer::new())
@@ -73,7 +79,7 @@ pub async fn serve(
         let conn = http
             .serve_connection(TokioIo::new(io), service)
             .with_upgrades();
-        let (mut stopped, open) = (stopped.clone(), open.clone());
+        let (mut stopped, mut cut, open) = (stopped.clone(), cut.clone(), open.clone());
         tokio::spawn(async move {
             let _held = (slot, open);
             tokio::pin!(conn);
@@ -81,7 +87,13 @@ pub async fn serve(
                 r = conn.as_mut() => r,
                 _ = stopped.changed() => {
                     conn.as_mut().graceful_shutdown();
-                    conn.await
+                    tokio::select! {
+                        r = conn => r,
+                        _ = cut.changed() => {
+                            tracing::warn!(%peer, "a request was cut off by the stop");
+                            Ok(())
+                        }
+                    }
                 }
             };
             // A client that went away or was too slow: routine.
@@ -91,5 +103,11 @@ pub async fn serve(
         });
     }
     drop((listener, stopping, open));
-    let _ = all_done.recv().await;
+    if tokio::time::timeout(limits.finish, all_done.recv())
+        .await
+        .is_err()
+    {
+        drop(cutting);
+        let _ = all_done.recv().await;
+    }
 }

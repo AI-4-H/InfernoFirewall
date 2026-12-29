@@ -8,11 +8,11 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 use serde_json::json;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::secrets::{provider_credential_aad, MasterKey};
-use crate::{admin, tenant_tx, Result, StoreError};
+use crate::{admin, tenant_tx, PgPool, Result, StoreError};
 
 fn other<E: std::fmt::Display>(e: E) -> StoreError {
     StoreError::Other(e.to_string())
@@ -20,11 +20,7 @@ fn other<E: std::fmt::Display>(e: E) -> StoreError {
 
 /// A transaction scoped to one tenant that also names who is acting, so the
 /// history triggers can record it.
-async fn acting_tx(
-    pool: &PgPool,
-    tenant: Uuid,
-    actor: &str,
-) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+async fn acting_tx(pool: &PgPool, tenant: Uuid, actor: &str) -> Result<crate::Tx> {
     let mut tx = tenant_tx(pool, tenant).await?;
     sqlx::query("SELECT set_config('app.actor', $1, true)")
         .bind(actor)

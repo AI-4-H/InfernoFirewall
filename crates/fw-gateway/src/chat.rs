@@ -258,17 +258,17 @@ pub async fn chat_completions(
         block_hits: st.block_hits(&who, &session, None, Some(&req.model)).await,
         ..SessionFacts::default()
     };
-    let model_decision = st.model_decision(&who, &req.model, Some(&session)).await;
+    let access = st.model_access(&who, &req.model, Some(&session)).await;
     st.audit.append(st.model_record(
         &who,
         &session,
         &req.model,
-        model_decision.as_ref(),
+        access.decision.as_ref(),
         &block_facts,
     ));
     st.phase(&who, "gw:model_access", t);
-    if !model_decision.is_some_and(|d| d.verdict.is_allow()) {
-        return Err(ApiError::model_not_found(&req.model));
+    if !access.allowed() {
+        return Err(access.refusal(&req.model));
     }
     let cache_key = (who.tenant.0, req.model.clone());
     let routes = match st.route_cache.get(&cache_key) {

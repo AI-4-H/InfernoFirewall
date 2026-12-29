@@ -1,10 +1,10 @@
 //! Tenant-scoped identity management. Secrets are returned only when issued.
 
 use serde::Serialize;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
-use crate::{tenant_tx, ApiKey, Result};
+use crate::{tenant_tx, ApiKey, PgPool, Result};
 
 #[derive(Debug, Serialize)]
 pub struct User {

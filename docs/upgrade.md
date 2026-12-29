@@ -26,6 +26,26 @@ Policy bundles are rebuilt and activated through the normal policy workflow; the
 
 ## Changes by version
 
+### Several gateways, external database (migration 0044)
+
+- **Migration `0044_gateway_nodes`** adds a table in which each running gateway and proxy registers its name.
+  **Action:** migrate before you start the new ones; without 0044 they do not start. Old gateways run on the new
+  schema, so they can be updated one after the other.
+- **Two gateways cannot have the same `FW_NODE_ID` any more** (nor two proxies the same `FW_PROXY_NODE`): the second
+  does not start and says why. **Action, if yours do:** give one of them another name. After a crash, a start under
+  the same name takes about 8 seconds longer, until it is clear that the old process is gone.
+- **Database statements have a time limit** of 5 seconds (`FW_DB_TIMEOUT_MS`), and so has waiting for a connection.
+  After a database failover, gateways work again by themselves within seconds.
+- **`/readyz` says more.** It answers 503 also when audit records cannot be written and when the gateway is
+  stopping.
+- **A stop takes at least 5 seconds** (`FW_DRAIN_SECS`; `0` turns this off) and at most about 45. **Action:** let your
+  supervisor wait 50 seconds before it kills the process. The Compose file does.
+- **While the database is away, a chat request gets `503 firewall_unavailable`.** Some were told that the model does
+  not exist (404), which clients do not try again.
+- **The proxy (`fw-proxy`) stops when it is asked to.** Before, it hung until it was killed.
+- **Compose:** `deploy/docker-compose.external-db.yml` for a Postgres that runs elsewhere
+  ([`several-machines.md`](several-machines.md)).
+
 ### Fixes from the security review (migration 0043)
 
 What they fix: [`../sec-report.md`](../sec-report.md).

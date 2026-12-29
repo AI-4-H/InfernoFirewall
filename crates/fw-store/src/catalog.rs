@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
 use fw_schema::TenantId;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::secrets::Sealed;
-use crate::{tenant_tx, Result};
+use crate::{tenant_tx, PgPool, Result};
 
 /// Where a requested model name routes: one backend.
 #[derive(Debug, Clone, PartialEq)]

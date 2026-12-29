@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fw_metrics::rollup::{bounded, bucket_floor, prunes, Bucket, OpenBuckets, BUCKET_SECS};
+use fw_store::db::LONG_LIMIT;
 use fw_store::{console, PgPool};
 use uuid::Uuid;
 
@@ -121,7 +122,9 @@ impl RollupWriter {
                 }
             };
             if prune {
-                if let Err(e) = console::downsample_tiers(&self.pool, *tenant).await {
+                if let Err(e) =
+                    console::downsample_tiers(&self.pool.patient(LONG_LIMIT), *tenant).await
+                {
                     tracing::warn!(error = %e, "proxy metrics fold failed");
                 }
             }

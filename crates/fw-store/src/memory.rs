@@ -9,10 +9,10 @@
 use std::collections::BTreeSet;
 
 use fw_schema::Scores;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
-use crate::{tenant_tx, Result, StoreError};
+use crate::{tenant_tx, PgPool, Result, StoreError};
 
 /// The owner of a tenant-wide store.
 pub const TENANT_OWNER: &str = "*";

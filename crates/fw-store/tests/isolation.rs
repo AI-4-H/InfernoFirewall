@@ -23,6 +23,10 @@ macro_rules! db {
 const GLOBAL_TABLES: &[(&str, &str)] = &[
     ("_sqlx_migrations", "migration bookkeeping, owner only"),
     ("tenants", "isolated by its own policy on `id`"),
+    (
+        "gateway_nodes",
+        "names of running processes, no tenant's data",
+    ),
 ];
 
 #[tokio::test]

@@ -2,11 +2,11 @@
 //! owner role (not `fw_app`), so they set the tenant explicitly where a table
 //! has row-level security.
 
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::auth::ApiKey;
-use crate::{tenant_tx, Result, StoreError};
+use crate::{tenant_tx, PgPool, Result, StoreError};
 
 pub async fn create_tenant(pool: &PgPool, name: &str) -> Result<Uuid> {
     let row = sqlx::query(
@@ -387,25 +387,40 @@ pub async fn ensure_app_login(pool: &PgPool, role: &str, password: &str) -> Resu
     // Identifiers and passwords cannot be bound as parameters in DDL, so the
     // role name is validated above and the password is quoted as a literal.
     let pw = password.replace('\'', "''");
+    // Several machines may start at once.
+    let mut tx = crate::exclusive_tx(pool, "app login").await?;
     let exists: bool = sqlx::query("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)")
         .bind(role)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await?
         .get(0);
     if exists {
         sqlx::query(&format!("ALTER ROLE {role} LOGIN PASSWORD '{pw}'"))
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
         sqlx::query(&format!("GRANT fw_app TO {role}"))
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
     } else {
         sqlx::query(&format!(
             "CREATE ROLE {role} LOGIN PASSWORD '{pw}' IN ROLE fw_app"
         ))
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
     }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Create the day partitions of the audit log and the usage table, up to
+/// `days_ahead` days from now.
+pub async fn ensure_partitions(pool: &PgPool, days_ahead: i32) -> Result<()> {
+    let mut tx = crate::exclusive_tx(pool, "partitions").await?;
+    sqlx::query("SELECT fw_ensure_decisions_partitions($1), fw_ensure_usage_partitions($1)")
+        .bind(days_ahead)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 

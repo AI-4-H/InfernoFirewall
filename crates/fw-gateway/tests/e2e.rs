@@ -1843,17 +1843,20 @@ async fn without_the_database_the_block_check_fails_closed_and_cached_chat_follo
         h.db.app.close().await;
 
         // M18: the switch's floor does not follow the setting. A session the
-        // check cannot look up is refused even when fail-open text is on —
-        // the denial surfaces as `model_not_found` because the block check
-        // runs at the model-access decision, before the session layer.
-        let fresh = h
-            .chat("fast", "hello", false)
-            .header("x-fw-session", "down")
-            .send()
-            .await
-            .unwrap();
-        assert_ne!(fresh.status(), 200);
-        assert!(fresh.text().await.unwrap().contains("model_not_found"));
+        // check cannot look up is refused even when fail-open text is on. It
+        // is told to try again, in the same words whether the model exists or
+        // not.
+        for model in ["fast", "no-such-model"] {
+            let fresh = h
+                .chat(model, "hello", false)
+                .header("x-fw-session", "down")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(fresh.status(), 503, "{model}");
+            let said = fresh.text().await.unwrap();
+            assert!(said.contains("firewall_unavailable"), "{said}");
+        }
 
         // A check that already ran while the database was up still follows
         // the setting.

@@ -97,6 +97,14 @@ jobs:
           cp .env.example .env
           docker compose -f deploy/docker-compose.yml --env-file .env config --quiet
           docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.classifier.yml --env-file .env config --quiet
+          # An external database needs its addresses, and nothing of the bundled one.
+          external="docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.external-db.yml"
+          if $external --env-file .env config --quiet; then exit 1; fi
+          sed -i '/^POSTGRES_PASSWORD=/d' .env
+          echo 'FW_OWNER_DATABASE_URL=postgres://owner:a@db.example.com/firewall' >> .env
+          echo 'FW_DATABASE_URL=postgres://fw_gateway:b@db.example.com/firewall' >> .env
+          $external --env-file .env config > external.yml
+          if grep -E '@postgres:|POSTGRES_PASSWORD' external.yml; then exit 1; fi
       - name: Latency baseline (informational)
         # Informational: a slow or stuck run must not block a merge. Green runs
         # take 10-13 minutes (release build), so 25 leaves about double.

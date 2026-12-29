@@ -142,7 +142,7 @@ pub async fn set_rule_enabled(
 /// (no `Executor` impl in sqlx 0.8), so the caller passes `&mut tx` — the
 /// deref coercion gives the transaction's connection.
 pub async fn record_alerts(
-    conn: &mut sqlx::PgConnection,
+    conn: &mut crate::Conn,
     tenant: Uuid,
     matches: &[Match],
 ) -> sqlx::Result<usize> {

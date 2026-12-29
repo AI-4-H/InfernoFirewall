@@ -7,11 +7,11 @@
 //! served until the registry (and then the active policy bundle) says so.
 
 use serde::Serialize;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::secrets::{credential_aad, mcp_credential_aads, open_any, MasterKey, Sealed};
-use crate::{tenant_tx, Result, StoreError};
+use crate::{tenant_tx, PgPool, Result, StoreError};
 
 /// A server as listed to operators. Never carries the secret.
 #[derive(Debug, Clone, Serialize)]

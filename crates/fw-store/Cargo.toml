@@ -14,6 +14,7 @@ fw-netguard = { version = "0.1.0", path = "../fw-netguard" }
 fw-policy = { version = "0.1.0", path = "../fw-policy" }
 fw-schema = { version = "0.1.0", path = "../fw-schema" }
 async-trait = "0.1.92"
+futures-util = "0.3.34"
 getrandom = "0.4.3"
 hmac = "0.13"
 hex = "0.4.3"
@@ -34,7 +35,7 @@ workspace = true
 [features]
 # Test harness that provisions throwaway databases (used by integration tests
 # here and in fw-gateway).
-testing = []
+testing = ["tokio/net", "tokio/io-util"]
 
 [dev-dependencies]
 fw-schema = { path = "../fw-schema" }

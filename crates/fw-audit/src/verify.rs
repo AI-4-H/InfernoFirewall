@@ -162,7 +162,7 @@ pub async fn verify(pool: &PgPool, o: &VerifyOptions) -> Result<Report, String> 
 }
 
 async fn verify_node(
-    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    tx: &mut fw_store::Tx,
     o: &VerifyOptions,
     node: &str,
 ) -> Result<NodeReport, String> {

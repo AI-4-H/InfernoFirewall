@@ -1,0 +1,4 @@
+# For the certificate authority of an external database
+# (docker-compose.external-db.yml). What is put here stays on this machine.
+*
+!.gitignore

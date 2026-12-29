@@ -278,6 +278,11 @@ pub async fn render(st: &AppState) -> String {
         "Audit records lost because the database refused them.",
         a.failed.get(),
     );
+    e.gauge(
+        "fw_audit_up",
+        "1 while audit records can be written, 0 while the database is away.",
+        f64::from(u8::from(st.audit.is_up())),
+    );
     e.counter(
         "fw_audit_sync_commits_total",
         "Synchronous audit commits that succeeded.",

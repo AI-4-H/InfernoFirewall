@@ -5,9 +5,10 @@
 //! Routing reads `health` on `crate::catalog::Route`.
 
 use fw_schema::TenantId;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
+use crate::PgPool;
 use crate::Result;
 
 /// One backend to probe: a catalog entry itself or one of its extra backends.

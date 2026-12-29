@@ -14,12 +14,11 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Duration;
 
-use sqlx::postgres::PgListener;
 use sqlx::Row;
 use uuid::Uuid;
 
+use crate::listen::Listener;
 use crate::tenant_tx;
 use crate::PgPool;
 use crate::Result;
@@ -302,31 +301,12 @@ pub fn spawn_listener(
     cache: Arc<TtlCache<String, BTreeSet<String>>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let mut changes = Listener::new(pool, CHANNEL);
         loop {
-            let mut listener = match PgListener::connect_with(&pool).await {
-                Ok(l) => l,
-                Err(e) => {
-                    tracing::warn!(error = %e, "blocks listener cannot connect; retrying");
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    continue;
-                }
-            };
-            if let Err(e) = listener.listen(CHANNEL).await {
-                tracing::warn!(error = %e, "blocks listener cannot subscribe; retrying");
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                continue;
-            }
-            // Anything written while we were disconnected.
+            // Also after a new connection: something may have been written
+            // while we were not listening.
+            changes.next().await;
             cache.clear();
-            loop {
-                match listener.recv().await {
-                    Ok(_) => cache.clear(),
-                    Err(e) => {
-                        tracing::warn!(error = %e, "blocks listener lost; reconnecting");
-                        break;
-                    }
-                }
-            }
         }
     })
 }

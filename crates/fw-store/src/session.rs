@@ -23,10 +23,10 @@ use std::collections::BTreeSet;
 
 use fw_schema::{Budgets, Scores, SessionFacts};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
-use crate::{tenant_tx, Result, StoreError};
+use crate::{tenant_tx, PgPool, Result, StoreError};
 
 /// What link stripping removes from model output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -660,12 +660,7 @@ pub async fn merge(pool: &PgPool, tenant: Uuid, session: &str, d: &Delta) -> Res
     Ok(())
 }
 
-async fn merge_facts(
-    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
-    tenant: Uuid,
-    session: &str,
-    d: &Delta,
-) -> Result<()> {
+async fn merge_facts(tx: &mut crate::Tx, tenant: Uuid, session: &str, d: &Delta) -> Result<()> {
     let s = d.scores.unwrap_or(Scores {
         injection: 0.0,
         exfiltration: 0.0,

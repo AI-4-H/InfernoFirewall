@@ -7,6 +7,9 @@ pub struct Config {
     pub listen: SocketAddr,
     pub database_url: String,
     pub db_max_connections: u32,
+    /// How long to wait for a database connection and for each statement
+    /// (`FW_DB_TIMEOUT_MS`).
+    pub db_timeout: Duration,
     /// The chain these records go into (`FW_PROXY_NODE`). Give every proxy
     /// process its own, as with a gateway.
     pub node: String,
@@ -65,6 +68,7 @@ impl Default for Config {
             listen: std::net::SocketAddr::from(([127, 0, 0, 1], 3128)),
             database_url: String::new(),
             db_max_connections: 8,
+            db_timeout: fw_store::db::STATEMENT_LIMIT,
             // Do not give every proxy process the same chain by default. A node
             // name from the host is enough when FW_PROXY_NODE is not supplied,
             // but the start-up log should say that this is a fallback.
@@ -98,6 +102,11 @@ impl Config {
         c.database_url =
             std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required".to_string())?;
         c.db_max_connections = num("FW_DB_MAX_CONNECTIONS", c.db_max_connections)?;
+        c.db_timeout =
+            Duration::from_millis(num("FW_DB_TIMEOUT_MS", c.db_timeout.as_millis() as u64)?);
+        if c.db_timeout < Duration::from_millis(100) {
+            return Err("FW_DB_TIMEOUT_MS: expected at least 100".into());
+        }
         if let Some(v) = env("FW_PROXY_NODE") {
             c.node = v.trim().to_string();
             c.node_fallback_used = false;

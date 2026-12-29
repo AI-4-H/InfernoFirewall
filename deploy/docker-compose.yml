@@ -7,16 +7,18 @@
 # The seed command prints two API keys (shown once). Then:
 #   curl localhost:8080/v1/chat/completions -H "Authorization: Bearer $FW_DEMO_KEY_ALICE" \
 #     -d '{"model":"demo-fast","messages":[{"role":"user","content":"hello"}]}'
-
 #
 # Services restart by themselves after a crash and, if Docker itself starts
 # with the machine, after a reboot (docs/install.md). `down` or `stop` keeps
 # them stopped.
+#
+# To use a Postgres of your own instead of the one here, add
+# docker-compose.external-db.yml (docs/several-machines.md).
 
 name: ai-firewall
 
 x-owner-db: &owner-db
-  DATABASE_URL: postgres://fw_owner:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/firewall
+  DATABASE_URL: ${FW_OWNER_DATABASE_URL:-postgres://fw_owner:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/firewall}
   # One audit chain for every CLI container; without it each `run --rm`
   # starts a new chain named after the container's random hostname.
   FW_CLI_NODE_ID: ${FW_CLI_NODE_ID:-cli:compose}
@@ -27,7 +29,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: fw_owner
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}  # required above, unless the database is elsewhere
       POSTGRES_DB: firewall
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -84,10 +86,11 @@ services:
     environment:
       # The gateway connects as the restricted role: row-level security applies
       # and audit tables are append-only for it.
-      DATABASE_URL: postgres://fw_gateway:${FW_APP_PASSWORD}@postgres:5432/firewall
+      DATABASE_URL: ${FW_DATABASE_URL:-postgres://fw_gateway:${FW_APP_PASSWORD}@postgres:5432/firewall}
       FW_LISTEN: 0.0.0.0:8080
-      # The gateway's audit chain name. Without it the chain is named after the
-      # container's hostname, so every recreated container starts a new chain.
+      # The gateway's name, also that of its audit chain. Without it the chain is
+      # named after the container's hostname, so every recreated container starts
+      # a new one. Of two gateways with the same name, the second does not start.
       FW_NODE_ID: ${FW_NODE_ID:-gateway-1}
       # Ed25519 seed (64 hex characters) that signs audit checkpoints, so
       # deleting the end of the log is detected. Make one with `fw audit keygen`.
@@ -163,6 +166,9 @@ services:
       FW_SESSION_CARRY_SECS:
       FW_AUTH_CACHE_TTL_SECS:
       FW_DB_MAX_CONNECTIONS:
+      FW_DB_TIMEOUT_MS:
+      FW_DRAIN_SECS:
+      FW_SHUTDOWN_TIMEOUT_SECS:
       FW_UPSTREAM_HEADER_TIMEOUT_SECS:
       FW_UPSTREAM_IDLE_TIMEOUT_SECS:
       FW_UPSTREAM_RETRIES:
@@ -198,6 +204,9 @@ services:
     # FW_PUBLISH_ADDRESS=0.0.0.0.
     ports:
       - "${FW_PUBLISH_ADDRESS:-127.0.0.1}:8080:8080"
+    # Longer than FW_DRAIN_SECS, FW_SHUTDOWN_TIMEOUT_SECS and 10 seconds for
+    # writing what is queued, together.
+    stop_grace_period: ${FW_STOP_GRACE_PERIOD:-50s}
     depends_on:
       migrate: { condition: service_completed_successfully }
       mock-llm: { condition: service_started }

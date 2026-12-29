@@ -376,6 +376,7 @@ async fn a_client_that_never_finishes_its_headers_is_let_go() {
     let limits = fw_tls::serve::Limits {
         header_timeout: Duration::from_millis(300),
         max_connections: 2,
+        ..Default::default()
     };
     let server = tokio::spawn(fw_tls::serve::serve(listener, app, limits, async {
         let _ = stopped.await;
@@ -416,6 +417,37 @@ async fn a_client_that_never_finishes_its_headers_is_let_go() {
         .await
         .expect("the server stops")
         .unwrap();
+}
+
+/// A stop does not wait for ever for a request that does not end.
+#[tokio::test]
+async fn a_stop_cuts_off_what_does_not_finish() {
+    let listener = Listener::bind(SocketAddr::from(([127, 0, 0, 1], 0)), None)
+        .await
+        .unwrap();
+    let addr = axum::serve::Listener::local_addr(&listener).unwrap();
+    let app = Router::new().route(
+        "/",
+        get(|| async { tokio::time::sleep(Duration::from_secs(600)).await }),
+    );
+    let limits = fw_tls::serve::Limits {
+        finish: Duration::from_millis(400),
+        ..Default::default()
+    };
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(fw_tls::serve::serve(listener, app, limits, async {
+        let _ = stopped.await;
+    }));
+    let endless = tokio::spawn(reqwest::get(format!("http://{addr}/")));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let asked = std::time::Instant::now();
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("the server stops")
+        .unwrap();
+    assert!(asked.elapsed() >= Duration::from_millis(300));
+    assert!(endless.await.unwrap().is_err());
 }
 
 /// With every connection the server allows in use, finished handshakes wait,

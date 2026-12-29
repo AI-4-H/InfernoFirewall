@@ -2,15 +2,15 @@
 
 use std::sync::Arc;
 
+use crate::listen::{Heard, Listener};
 use async_trait::async_trait;
 use fw_policy::{BuildReport, BundleLoader, BundleSource, PolicyRegistry, StoredBundle};
 use fw_schema::TenantId;
 use serde_json::Value;
-use sqlx::postgres::PgListener;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
-use crate::{tenant_tx, Result, StoreError};
+use crate::{tenant_tx, PgPool, Result, StoreError};
 
 /// Channel the activation trigger notifies on (payload: tenant ID).
 pub const CHANNEL: &str = "fw_policy_changed";
@@ -208,33 +208,15 @@ impl BundleLoader for PgBundleLoader {
 /// `PolicyRegistry::spawn_poller` remains the safety net for lost notifications.
 pub fn spawn_listener(pool: PgPool, registry: Arc<PolicyRegistry>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let mut changes = Listener::new(pool, CHANNEL);
         loop {
-            let mut listener = match PgListener::connect_with(&pool).await {
-                Ok(l) => l,
-                Err(e) => {
-                    tracing::warn!(error = %e, "policy listener cannot connect; retrying");
-                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                    continue;
-                }
-            };
-            if let Err(e) = listener.listen(CHANNEL).await {
-                tracing::warn!(error = %e, "policy listener cannot subscribe; retrying");
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                continue;
-            }
-            // Anything activated while we were disconnected.
-            registry.reload_all().await;
-            loop {
-                match listener.recv().await {
-                    Ok(n) => match n.payload().parse::<Uuid>() {
-                        Ok(t) => registry.reload(TenantId(t)).await,
-                        Err(_) => tracing::warn!("ignoring policy notification with a bad payload"),
-                    },
-                    Err(e) => {
-                        tracing::warn!(error = %e, "policy listener lost; reconnecting");
-                        break;
-                    }
-                }
+            match changes.next().await {
+                // Anything activated while we were not listening.
+                Heard::Connected => registry.reload_all().await,
+                Heard::Notice(tenant) => match tenant.parse::<Uuid>() {
+                    Ok(t) => registry.reload(TenantId(t)).await,
+                    Err(_) => tracing::warn!("ignoring policy notification with a bad payload"),
+                },
             }
         }
     })

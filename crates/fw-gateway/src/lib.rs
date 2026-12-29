@@ -26,6 +26,7 @@ pub mod upstream;
 mod usage;
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,6 +41,7 @@ use fw_detect::classifier::{Classifier, HttpClassifier};
 use fw_detect::detector::{DetectStage, Detector, DetectorConfig, FailMode, TENANT_TIMEOUT_MS};
 use fw_policy::{PolicyRegistry, PolicyStage};
 use fw_schema::{Event, SessionFacts};
+use fw_store::nodes::Claim;
 use fw_store::{AuthInfo, EventRecorder, PgPool, TtlCache};
 use serde_json::json;
 use uuid::Uuid;
@@ -68,6 +70,35 @@ pub(crate) fn auth_secret(headers: &HeaderMap) -> Option<&str> {
                 .map(str::trim)
         })
 }
+
+/// Whether a caller may use a model.
+pub struct ModelAccess {
+    /// `None` when there is no active policy, which means no.
+    pub decision: Option<fw_policy::Decision>,
+    /// The policy or the kill switch could not be read. It is still a no, but
+    /// not a final one.
+    pub unknown: bool,
+}
+
+impl ModelAccess {
+    pub fn allowed(&self) -> bool {
+        self.decision.as_ref().is_some_and(|d| d.verdict.is_allow())
+    }
+
+    /// What the caller is told after a no. Only a final one looks like a model
+    /// that does not exist: clients do not send such a request again.
+    pub fn refusal(&self, model: &str) -> ApiError {
+        match self.unknown {
+            true => ApiError::firewall_unavailable(),
+            false => ApiError::model_not_found(model),
+        }
+    }
+}
+
+/// How long `/readyz` waits for the database when it has to ask it.
+const READY_LIMIT: Duration = Duration::from_secs(1);
+/// For one statement of the console, which searches and adds up many records.
+const CONSOLE_LIMIT: Duration = Duration::from_secs(20);
 
 pub struct Inner {
     pub config: Config,
@@ -111,6 +142,10 @@ pub struct Inner {
     collection_settings: TtlCache<Uuid, fw_store::training::Settings>,
     /// Calls whose shape goes into their model's profile.
     habits: habits::Habits,
+    /// This process's hold on its name, once it has one.
+    claim: std::sync::OnceLock<Arc<Claim>>,
+    /// Asked to stop: still serving, but no longer ready for more.
+    stopping: AtomicBool,
     export: std::sync::Mutex<Option<Arc<fw_audit::ExportStats>>>,
     sink_stats: std::sync::Mutex<Option<Arc<fw_audit::sinks::SinkStats>>>,
 }
@@ -324,11 +359,42 @@ impl AppState {
             collector,
             collection_settings: TtlCache::new(Duration::from_secs(5), 10_000),
             habits,
+            claim: std::sync::OnceLock::new(),
+            stopping: AtomicBool::new(false),
             export: std::sync::Mutex::new(None),
             sink_stats: std::sync::Mutex::new(None),
         });
         habits::spawn(&state, proposed);
         Ok(Self(state))
+    }
+
+    /// Run under a claimed name: exports and readiness go by it. Call it before
+    /// the background work starts.
+    pub fn claimed(&self, claim: Arc<Claim>) {
+        let _ = self.claim.set(claim);
+    }
+
+    /// Say that this gateway is about to stop. It goes on answering.
+    pub fn stop_soon(&self) {
+        self.stopping.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether requests can be served as they should, or why not. Does not wait
+    /// for the database when the gateway runs under a claimed name.
+    pub async fn ready(&self) -> Result<(), &'static str> {
+        if self.stopping.load(Ordering::Relaxed) {
+            return Err("stopping");
+        }
+        if !self.audit.is_up() {
+            return Err("audit records cannot be written");
+        }
+        let alive = match self.claim.get() {
+            Some(claim) => claim.is_alive(),
+            None => tokio::time::timeout(READY_LIMIT, fw_store::ping(&self.pool))
+                .await
+                .unwrap_or(false),
+        };
+        alive.then_some(()).ok_or("database unavailable")
     }
 
     /// Start hot reload: a Postgres LISTEN for immediate swaps plus a poll as
@@ -451,11 +517,7 @@ impl AppState {
             return Ok((c, None));
         }
         if let Some(fb) = routes.dlp_fallback_model.as_deref() {
-            let may = self
-                .model_decision(who, fb, Some(session))
-                .await
-                .is_some_and(|d| d.verdict.is_allow());
-            if may {
+            if self.model_access(who, fb, Some(session)).await.allowed() {
                 if let Ok(Some(fr)) =
                     fw_store::catalog::resolve_routes(&self.pool, who.tenant, fb).await
                 {
@@ -502,7 +564,9 @@ impl AppState {
 
     pub fn spawn_console_tasks(&self) {
         self.console_feed.start(self.pool.clone());
-        tokio::spawn(collect::prune_forever(self.pool.clone()));
+        // Deleting a day's old rows can take a while.
+        let housekeeping = self.pool.patient(fw_store::db::LONG_LIMIT);
+        tokio::spawn(collect::prune_forever(housekeeping));
         tokio::spawn(rollup::run(
             self.rollups.clone(),
             self.pool.clone(),
@@ -594,7 +658,12 @@ impl AppState {
     pub fn spawn_audit_tasks(&self) -> Result<(), String> {
         let c = &self.config;
         // Tenant export sinks (M15): every node shares the work through leases.
-        let mut sc = fw_audit::sinks::SinkWorkerConfig::new(c.node_id.clone());
+        // Held by this process, not by its name.
+        let holder = match self.claim.get() {
+            Some(claim) => format!("{}#{}", c.node_id, claim.instance()),
+            None => c.node_id.clone(),
+        };
+        let mut sc = fw_audit::sinks::SinkWorkerConfig::new(holder);
         sc.allow_http = c.export_allow_http;
         sc.deny_private = c.upstream_deny_private;
         sc.master_key = c.master_key.clone();
@@ -703,28 +772,31 @@ impl AppState {
         .await
     }
 
-    /// May this caller use this model? `None` when no policy is active. The
-    /// session (when known) carries the block facts, so a blocked call is
-    /// refused whatever the bundle permits.
-    pub async fn model_decision(
+    /// May this caller use this model? The session (when known) carries the
+    /// block facts, so a blocked call is refused whatever the bundle permits.
+    pub async fn model_access(
         &self,
         who: &AuthInfo,
         model: &str,
         session: Option<&str>,
-    ) -> Option<fw_policy::Decision> {
-        let engine = self.policy.engine(who.tenant).await?;
+    ) -> ModelAccess {
+        let engine = match self.policy.engine_or_error(who.tenant).await {
+            Ok(Some(engine)) => engine,
+            none => {
+                return ModelAccess {
+                    decision: None,
+                    unknown: none.is_err(),
+                }
+            }
+        };
         let mut facts = SessionFacts::default();
         if let Some(s) = session {
             facts.block_hits = self.block_hits(who, s, None, Some(model)).await;
         }
-        Some(engine.decide_model(&who.info, model, &facts))
-    }
-
-    /// May this caller use this model? No active policy means no.
-    pub async fn model_allowed(&self, who: &AuthInfo, model: &str) -> bool {
-        self.model_decision(who, model, None)
-            .await
-            .is_some_and(|d| d.verdict.is_allow())
+        ModelAccess {
+            unknown: facts.block_hits.contains(blocks::LOOKUP_FAILED),
+            decision: Some(engine.decide_model(&who.info, model, &facts)),
+        }
     }
 
     /// Authenticate the `Authorization: Bearer` header.
@@ -789,7 +861,7 @@ pub fn router(state: AppState) -> Router {
         audit: state.audit.clone(),
     });
     let console = fw_console::router(fw_console::ConsoleState {
-        pool: state.pool.clone(),
+        pool: state.pool.patient(CONSOLE_LIMIT),
         policy: state.policy.clone(),
         auth: Arc::new(state.clone()),
         audit: state.audit.clone(),
@@ -802,6 +874,7 @@ pub fn router(state: AppState) -> Router {
     });
     let counted = state.clone();
     let limited = state.clone();
+    let stopping = state.clone();
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/readyz", get(readyz))
@@ -844,6 +917,26 @@ pub fn router(state: AppState) -> Router {
         )
         // Around everything: these hold for callers nobody has identified yet.
         .layer(axum::middleware::from_fn_with_state(limited, limits::layer))
+        .layer(axum::middleware::from_fn_with_state(stopping, last_answer))
+}
+
+/// While stopping, end each connection with its answer, so that a load
+/// balancer does not use it again just when it is closed.
+async fn last_answer(
+    State(st): State<AppState>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let mut resp = next.run(req).await;
+    if st.stopping.load(Ordering::Relaxed)
+        && resp.status() != axum::http::StatusCode::SWITCHING_PROTOCOLS
+    {
+        resp.headers_mut().insert(
+            axum::http::header::CONNECTION,
+            axum::http::HeaderValue::from_static("close"),
+        );
+    }
+    resp
 }
 
 /// The console's health page reads this process's counters.
@@ -930,17 +1023,10 @@ async fn count_requests(
 }
 
 async fn readyz(State(st): State<AppState>) -> impl IntoResponse {
-    match sqlx_ping(&st.pool).await {
-        true => (axum::http::StatusCode::OK, "ready"),
-        false => (
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            "database unavailable",
-        ),
+    match st.ready().await {
+        Ok(()) => (axum::http::StatusCode::OK, "ready"),
+        Err(why) => (axum::http::StatusCode::SERVICE_UNAVAILABLE, why),
     }
-}
-
-async fn sqlx_ping(pool: &PgPool) -> bool {
-    fw_store::ping(pool).await
 }
 
 async fn list_models(
@@ -961,7 +1047,11 @@ async fn list_models(
     // Only models the caller's policy lets them call are listed.
     let mut visible = Vec::with_capacity(names.len());
     for n in names {
-        if st.model_allowed(&who, &n).await {
+        let access = st.model_access(&who, &n, None).await;
+        if access.unknown {
+            return Err(ApiError::firewall_unavailable());
+        }
+        if access.allowed() {
             visible.push(n);
         }
     }
